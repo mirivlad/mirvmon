@@ -11,7 +11,7 @@ use PDO;
 final class ManagementTokenStore
 {
     public const PREFIX = 'mvm_';
-    public const SCOPES = ['servers:read', 'servers:write', 'servers:delete', 'groups:read', 'groups:write', 'groups:delete', 'diagnostics:read', 'agents:read', 'agents:configure', 'agents:update', 'thresholds:write'];
+    public const SCOPES = ['servers:read', 'servers:write', 'servers:delete', 'groups:read', 'groups:write', 'groups:delete', 'diagnostics:read', 'agents:read', 'agents:configure', 'agents:update', 'thresholds:write', 'websites:read', 'certificates:read'];
 
     public function __construct(private readonly PDO $pdo)
     {
@@ -20,29 +20,31 @@ final class ManagementTokenStore
     /**
      * @param list<string> $scopes
      * @param list<int>|null $serverIds
+     * @param list<int>|null $websiteIds
      * @return array{id:int,token:string}
      */
-    public function issue(int $ownerId, string $name, array $scopes, ?array $serverIds, DateTimeImmutable $expiresAt): array
+    public function issue(int $ownerId, string $name, array $scopes, ?array $serverIds, DateTimeImmutable $expiresAt, ?array $websiteIds = null): array
     {
         $name = trim($name);
-        if ($serverIds !== null && array_intersect($scopes, ['groups:read', 'groups:write', 'groups:delete']) !== []) {
-            throw new InvalidArgumentException('Group permissions require all-server access.');
+        if (($serverIds !== null || $websiteIds !== null) && array_intersect($scopes, ['groups:read', 'groups:write', 'groups:delete']) !== []) {
+            throw new InvalidArgumentException('Group permissions require all-server and all-website access.');
         }
         if ($name === '' || strlen($name) > 100 || $scopes === [] || array_diff($scopes, self::SCOPES) !== []
             || $expiresAt <= new DateTimeImmutable() || $expiresAt > new DateTimeImmutable('+365 days')
-            || ($serverIds !== null && ($serverIds === [] || count($serverIds) > 1000))) {
+            || ($serverIds !== null && ($serverIds === [] || count($serverIds) > 1000))
+            || ($websiteIds !== null && ($websiteIds === [] || count($websiteIds) > 1000))) {
             throw new InvalidArgumentException('Invalid token configuration.');
         }
-        foreach ($serverIds ?? [] as $id) {
+        foreach (array_merge($serverIds ?? [], $websiteIds ?? []) as $id) {
             if ($id < 1) {
-                throw new InvalidArgumentException('Invalid server ID.');
+                throw new InvalidArgumentException('Invalid resource ID.');
             }
         }
 
         $token = self::PREFIX . bin2hex(random_bytes(32));
         $statement = $this->pdo->prepare(
-            'INSERT INTO management_tokens (owner_user_id, name, token_hash, scopes, server_ids, expires_at)
-             SELECT id, :name, :hash, :scopes, :servers, :expires
+            'INSERT INTO management_tokens (owner_user_id, name, token_hash, scopes, server_ids, website_ids, expires_at)
+             SELECT id, :name, :hash, :scopes, :servers, :websites, :expires
              FROM users WHERE id = :owner AND is_active = TRUE AND role = \'admin\' RETURNING id'
         );
         $statement->execute([
@@ -51,6 +53,7 @@ final class ManagementTokenStore
             'hash' => hash('sha256', $token),
             'scopes' => json_encode(array_values(array_unique($scopes)), JSON_THROW_ON_ERROR),
             'servers' => $serverIds === null ? null : json_encode(array_values(array_unique($serverIds)), JSON_THROW_ON_ERROR),
+            'websites' => $websiteIds === null ? null : json_encode(array_values(array_unique($websiteIds)), JSON_THROW_ON_ERROR),
             'expires' => $expiresAt->format(DATE_ATOM),
         ]);
         $id = $statement->fetchColumn();
@@ -67,7 +70,7 @@ final class ManagementTokenStore
             return null;
         }
         $statement = $this->pdo->prepare(
-            'SELECT t.id, t.owner_user_id, t.scopes, t.server_ids
+            'SELECT t.id, t.owner_user_id, t.scopes, t.server_ids, t.website_ids
              FROM management_tokens t JOIN users u ON u.id = t.owner_user_id
              WHERE t.token_hash = :hash AND t.revoked_at IS NULL
                AND t.expires_at > CURRENT_TIMESTAMP AND u.is_active = TRUE AND u.role = \'admin\''
@@ -100,14 +103,19 @@ final class ManagementTokenStore
             }
         }
 
-        return new ManagementPrincipal((int) $row['id'], (int) $row['owner_user_id'], $validScopes, $validIds);
+        $websiteIds = $row['website_ids'] === null ? null : json_decode((string) $row['website_ids'], true, 512, JSON_THROW_ON_ERROR);
+        if ($websiteIds !== null && (!is_array($websiteIds) || !array_is_list($websiteIds)
+            || array_filter($websiteIds, static fn (mixed $id): bool => !is_int($id) || $id < 1) !== [])) {
+            return null;
+        }
+        return new ManagementPrincipal((int) $row['id'], (int) $row['owner_user_id'], $validScopes, $validIds, $websiteIds);
     }
 
     /** @return list<array<string, mixed>> */
     public function listForOwner(int $ownerId): array
     {
         $statement = $this->pdo->prepare(
-            'SELECT id, name, scopes, server_ids, created_at, expires_at, revoked_at
+            'SELECT id, name, scopes, server_ids, website_ids, created_at, expires_at, revoked_at
              FROM management_tokens WHERE owner_user_id = :owner ORDER BY id DESC'
         );
         $statement->execute(['owner' => $ownerId]);

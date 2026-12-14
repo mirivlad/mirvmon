@@ -40,28 +40,19 @@ final class TokenAdminController
         if (!is_array($scopes) || !array_is_list($scopes) || array_filter($scopes, 'is_string') !== $scopes) {
             return $this->invalid($response);
         }
-        $ids = null;
-        if ($mode === 'selected') {
-            $raw = $body['server_ids'] ?? '';
-            if (!is_string($raw) || preg_match('/^\s*[1-9][0-9]*(?:\s*,\s*[1-9][0-9]*)*\s*$/D', $raw) !== 1) {
-                return $this->invalid($response);
-            }
-            $ids = [];
-            foreach (explode(',', $raw) as $rawId) {
-                $id = filter_var(trim($rawId), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-                if ($id === false) {
-                    return $this->invalid($response);
-                }
-                $ids[] = $id;
-            }
+        try {
+            $ids = $this->parseIds($mode, $body['server_ids'] ?? '');
+            $websiteIds = $this->parseIds($body['website_access'] ?? 'all', $body['website_ids'] ?? '');
+        } catch (InvalidArgumentException) {
+            return $this->invalid($response);
         }
-        if (!is_string($name) || !is_int($days) || !in_array($mode, ['all', 'selected'], true)) {
+        if (!is_string($name) || !is_int($days)) {
             return $this->invalid($response);
         }
 
         $this->pdo->beginTransaction();
         try {
-            $credential = $this->tokens->issue($this->owner(), $name, $scopes, $ids, new DateTimeImmutable('+' . $days . ' days'));
+            $credential = $this->tokens->issue($this->owner(), $name, $scopes, $ids, new DateTimeImmutable('+' . $days . ' days'), $websiteIds);
             $this->audit('management_token.issue', $credential['id']);
             $this->pdo->commit();
         } catch (InvalidArgumentException) {
@@ -92,6 +83,26 @@ final class TokenAdminController
             throw $exception;
         }
         return $response->withStatus(303)->withHeader('Location', '/admin/api-tokens')->withHeader('Cache-Control', 'no-store');
+    }
+
+    /** @return list<int>|null */
+    private function parseIds(mixed $mode, mixed $raw): ?array
+    {
+        if ($mode === 'all') {
+            return null;
+        }
+        if ($mode !== 'selected' || !is_string($raw) || preg_match('/^\s*[1-9][0-9]*(?:\s*,\s*[1-9][0-9]*)*\s*$/D', $raw) !== 1) {
+            throw new InvalidArgumentException('Invalid resource selection.');
+        }
+        $ids = [];
+        foreach (explode(',', $raw) as $rawId) {
+            $id = filter_var(trim($rawId), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($id === false) {
+                throw new InvalidArgumentException('Invalid resource ID.');
+            }
+            $ids[] = $id;
+        }
+        return array_values(array_unique($ids));
     }
 
     private function owner(): int

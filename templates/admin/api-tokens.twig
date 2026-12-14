@@ -37,6 +37,15 @@
                 <div class="form-check"><input class="form-check-input" type="radio" name="access" id="token-all" value="all"><label class="form-check-label" for="token-all">{{ t('management.all') }}</label></div>
             </fieldset>
         </div>
+        <div class="col-12">
+            <fieldset>
+                <legend class="h6">{{ t('management.website_access') }}</legend>
+                <div class="form-check"><input class="form-check-input" type="radio" name="website_access" id="website-selected" value="selected"><label class="form-check-label" for="website-selected">{{ t('management.website_selected') }}</label></div>
+                <label class="form-label" for="token-website-ids">{{ t('management.website_ids') }}</label>
+                <input class="form-control mb-2" id="token-website-ids" name="website_ids" placeholder="1, 2, 3">
+                <div class="form-check"><input class="form-check-input" type="radio" name="website_access" id="website-all" value="all" checked><label class="form-check-label" for="website-all">{{ t('management.website_all') }}</label></div>
+            </fieldset>
+        </div>
     </div>
     <button class="btn btn-primary mt-3" type="submit">{{ t('management.issue') }}</button>
 </form>
@@ -49,7 +58,7 @@
 {% for token in tokens %}
 <tr>
 <td>{{ token.name }} <small class="text-muted">#{{ token.id }}</small><div class="small text-muted">{{ token.scopes }}</div></td>
-<td>{{ token.server_ids is null ? t('management.all') : token.server_ids }}</td>
+<td>{{ token.server_ids is null ? t('management.all') : token.server_ids }}<div>{{ t('management.website_access') }}: {{ token.website_ids is null ? t('management.website_all') : token.website_ids }}</div></td>
 <td>{{ token.expires_at|date('d.m.Y H:i') }}</td>
 <td>{{ token.revoked_at ? t('management.revoked') : (token.expires_at|date('U') <= 'now'|date('U') ? t('management.expired') : t('management.active')) }}</td>
 <td>{% if not token.revoked_at %}<form method="post" action="/admin/api-tokens/{{ token.id }}/revoke">{% include 'partials/csrf.twig' %}<button type="submit" class="btn btn-sm btn-outline-danger">{{ t('management.revoke') }}</button></form>{% endif %}</td>

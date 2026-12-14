@@ -1,6 +1,6 @@
 # Management API and MCP — development contract
 
-The first slice is read-only. It is not a complete MCP implementation.
+This development contract covers inventory writes, agent management and read-only diagnostics. It is not yet a complete MCP implementation.
 
 ## Coverage inventory
 
@@ -68,8 +68,8 @@ and the SDK's modern protocol path has not yet been verified.
 
 ## Outstanding before a production release
 
-Complete read and write operation coverage (including servers and agents),
-group/site scope rules, mutation idempotency, security/backup-restore review,
+Complete website write and operational coverage, remaining server configuration,
+network-probe policy, security/backup-restore acceptance,
 OpenAPI, network probe types, and client and browser acceptance testing.
 This is a development branch, not a supported release.
 
@@ -103,8 +103,7 @@ Group operations and server creation require unrestricted server access.
 Restricted server tokens may update or delete their own listed IDs, but may
 not move a server to another group. Read and write/delete scopes are separate.
 
-Remaining server configuration operations (agent settings/updates, monitored
-services, thresholds, notification settings) are not part of this increment.
+Agent settings, monitored services, thresholds and agent updates are documented below. Notification settings and distributed probe settings are still outstanding.
 
 ## Server diagnostics
 
@@ -162,3 +161,26 @@ All writes are scoped to the server and use the same transactional
 request_key replay/audit as inventory operations. A database restore revokes
 all restored management tokens and discards their request replay records;
 administrators must create fresh integration credentials after restore.
+
+## Website and TLS diagnostics
+
+| GET path under /api/v1/management | MCP tool | Scope |
+| --- | --- | --- |
+| /websites | list_websites | websites:read |
+| /websites/{id} | get_website | websites:read |
+| /websites/{id}/endpoints | list_website_endpoints | websites:read |
+| /certificates | list_certificates | certificates:read |
+| /websites/{id}/certificates | list_certificates (id filter) | certificates:read |
+
+Website access is independently restricted by optional website IDs on a token.
+The list and certificate listing only include visible websites; direct
+access to an excluded website returns 404. Group-wide operations require
+unrestricted access to both servers and websites, since groups are shared.
+A restricted website token cannot delete a server assigned as a probe to
+a website outside its allowed IDs. Endpoint diagnostic results expose only
+the URL origin, not query strings, paths, credentials, headers, body content
+or assertion values. TLS status is the last observed state; days_remaining
+is calculated at query time from the recorded not_after. Lists use cursor
+pagination (after, limit up to 100). These are read-only operations; URL
+configuration and check scheduling remain disabled through management API
+until network-policy and SSRF controls have been reviewed.

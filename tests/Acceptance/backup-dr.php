@@ -77,6 +77,20 @@ try {
     $pdoB->prepare("INSERT INTO users (username, password_hash, role) VALUES ('temporary-b-admin', :hash, 'admin')")
         ->execute(['hash' => password_hash('temporary-password', PASSWORD_DEFAULT)]);
 
+    // The source is intentionally one migration behind. Its management token
+    // must not regain access on the restored installation.
+    $managementToken = 'mvm_' . bin2hex(random_bytes(32));
+    $managementInsert = $pdoA->prepare(
+        "INSERT INTO management_tokens(owner_user_id,name,token_hash,scopes,expires_at)
+         SELECT id,'DR fixture',:hash,'[\"servers:read\"]'::jsonb,CURRENT_TIMESTAMP+INTERVAL '1 day'
+         FROM users WHERE username='source-admin' RETURNING id"
+    );
+    $managementInsert->execute(['hash'=>hash('sha256',$managementToken)]);
+    $managementId = (int)$managementInsert->fetchColumn();
+    $pdoA->prepare("INSERT INTO management_requests(token_id,request_key,request_hash,result)
+        VALUES(:id,'fixture-replay',:hash,'{}'::jsonb)")
+        ->execute(['id'=>$managementId,'hash'=>hash('sha256','fixture')]);
+
     $serverId = (int) $pdoA->query("INSERT INTO servers (name, address) VALUES ('dr-agent', '127.0.0.1') RETURNING id")
         ->fetchColumn();
     $issuerA = new AgentCredentialIssuer($pdoA, $keyABytes);
@@ -267,6 +281,10 @@ try {
     assertSame($sourceMetricRows, scalarInt($pdoB, 'SELECT count(*) FROM metric_samples WHERE server_id = ' . $serverId), 'A metric history changed during restore.');
     assertSame(1, scalarInt($pdoB, 'SELECT count(*) FROM website_check_samples WHERE website_id = ' . $websiteId), 'Website history was not restored.');
     assertSame($sourceToken, tokenRow($pdoB, $serverId), 'Permanent agent token hash/generation changed during restore.');
+    assertSame(0, scalarInt($pdoB, 'SELECT count(*) FROM management_tokens WHERE revoked_at IS NULL'), 'Management tokens were resurrected by restore.');
+    assertSame(0, scalarInt($pdoB, 'SELECT count(*) FROM management_requests'), 'Old management replay records survived restore.');
+    assertSame(null, (new \App\Management\ManagementTokenStore($pdoB))->authenticate('Bearer '.$managementToken), 'Restored management credential remains valid.');
+
     assertSame(0, scalarInt($pdoB, 'SELECT count(*) FROM installer_tokens WHERE consumed_at IS NULL'), 'Unused installer tokens were resurrected after restore.');
     assertSame(0, scalarInt($pdoB, 'SELECT count(*) FROM windows_installer_download_tokens WHERE consumed_at IS NULL'), 'Unused Windows download tickets were resurrected after restore.');
     assertSame(

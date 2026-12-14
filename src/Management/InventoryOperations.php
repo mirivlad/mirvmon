@@ -15,7 +15,7 @@ final class InventoryOperations
     {
     }
 
-    /** @return array<string,array{scope:string,global:bool,write:bool,properties:array<string,array<string,mixed>>,required:list<string>}> */
+    /** @return array<string,array{scope:string,global:bool,write:bool,properties:array<string,array<string,mixed>>,required:list<string>,resource?:string}> */
     public static function definitions(): array
     {
         $id = ['type' => 'integer', 'minimum' => 1];
@@ -35,7 +35,14 @@ final class InventoryOperations
         $metric = ['type'=>'string','minLength'=>1,'maxLength'=>100];
         $service = ['type'=>'string','minLength'=>1,'maxLength'=>255];
         $seconds = ['type'=>'integer','minimum'=>0,'maximum'=>86400];
+        $sitePage = ['after'=>['type'=>'integer','minimum'=>0],'limit'=>$page['limit']];
+        $siteRead = static fn(string $scope,array $properties,array $required): array => [
+            'scope'=>$scope,'global'=>false,'write'=>false,'properties'=>$properties,'required'=>$required,'resource'=>'website'];
         return [
+            'list_websites' => $siteRead('websites:read',$sitePage,[]),
+            'get_website' => $siteRead('websites:read',['id'=>$id],['id']),
+            'list_website_endpoints' => $siteRead('websites:read',['id'=>$id]+$sitePage,['id']),
+            'list_certificates' => $siteRead('certificates:read',['id'=>$id]+$sitePage,[]),
             'update_agent_config' => $write('agents:configure',['id'=>$id,'interval_seconds'=>['type'=>'integer','minimum'=>10,'maximum'=>86400],
                 'enabled'=>['type'=>'boolean'],'monitor_services'=>['type'=>'array','items'=>$service,'maxItems'=>500]]+$key,['id','request_key']),
             'list_monitored_services' => $read('agents:read',['id'=>$id]),
@@ -74,7 +81,7 @@ final class InventoryOperations
         if ($definition === null) {
             throw new OperationException(404, 'Operation not found.');
         }
-        if (!$principal->allows($definition['scope']) || ($definition['global'] && $principal->serverIds !== null)) {
+        if (!$principal->allows($definition['scope']) || ($definition['global'] && ($principal->serverIds !== null || $principal->websiteIds !== null))) {
             throw new OperationException(403, 'Access denied.');
         }
         if (array_diff_key($input, $definition['properties']) !== [] || array_diff($definition['required'], array_keys($input)) !== []) {
@@ -94,8 +101,16 @@ final class InventoryOperations
                 throw new OperationException(400, 'Invalid field: ' . $field);
             }
         }
-        if (!$definition['global'] && isset($input['id']) && !$principal->allowsServer((int) $input['id'])) {
-            throw new OperationException(404, 'Resource not found.');
+        if (!$definition['global'] && isset($input['id'])) {
+            $allowed = ($definition['resource'] ?? 'server') === 'website'
+                ? $principal->allowsWebsite((int)$input['id'])
+                : $principal->allowsServer((int)$input['id']);
+            if (!$allowed) {
+                throw new OperationException(404,'Resource not found.');
+            }
+        }
+        if (($definition['resource'] ?? 'server') === 'website') {
+            return (new WebsiteReadService($this->pdo))->read($principal,$operation,$input);
         }
         if (!$definition['write']) {
             return $this->read($operation, $input);
@@ -204,6 +219,15 @@ final class InventoryOperations
                 break;
             case 'delete_server':
                 $this->profile('servers',$id,true);
+                if ($principal->websiteIds !== null) {
+                    $stmt = $this->pdo->prepare('SELECT website_id FROM website_probe_agents WHERE server_id=:id');
+                    $stmt->execute(['id'=>$id]);
+                    foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $websiteId) {
+                        if (!$principal->allowsWebsite((int)$websiteId)) {
+                            throw new OperationException(403,'Server is assigned to a website outside token access.');
+                        }
+                    }
+                }
                 $this->inventory->deleteServer($id);
                 return ['id'=>$id,'deleted'=>true];
             case 'delete_group':

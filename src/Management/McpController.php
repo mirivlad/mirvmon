@@ -73,7 +73,7 @@ final class McpController
             );
         }
         foreach (InventoryOperations::definitions() as $name => $definition) {
-            if (!$principal->allows($definition['scope']) || ($definition['global'] && $principal->serverIds !== null)) {
+            if (!$principal->allows($definition['scope']) || ($definition['global'] && ($principal->serverIds !== null || $principal->websiteIds !== null))) {
                 continue;
             }
             $builder->addTool(
@@ -101,6 +101,10 @@ final class McpController
                     'get_processes' => 'Read the latest process snapshot, excluding command lines.',
                     'get_agent_config' => 'Read agent configuration without credentials.',
                     'get_agent_status' => 'Read agent version and last contact information.',
+                    'list_websites' => 'List monitored websites and status within this token’s website scope.',
+                    'get_website' => 'Read website status, domain expiry and certificate thresholds.',
+                    'list_website_endpoints' => 'List endpoint status and origin, without credentials or URL paths and queries.',
+                    'list_certificates' => 'List observed TLS certificate expiry, optionally for one website.',
                     'update_agent_config' => 'Patch the agent interval, enabled flag or monitored service list. Does not change network probe settings.',
                     'list_monitored_services' => 'List services configured for monitoring on this server.',
                     'add_monitored_service' => 'Add a service to agent monitoring without changing other settings.',

@@ -74,7 +74,7 @@ final class ManagementController
             $input = [];
         }
         if (!$definition['write']) {
-            foreach (['after','limit'] as $field) {
+            foreach (['after','limit','id'] as $field) {
                 if (isset($input[$field])) {
                     $input[$field] = filter_var($input[$field], FILTER_VALIDATE_INT);
                 }
