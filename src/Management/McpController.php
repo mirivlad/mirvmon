@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Management;
 
 use Mcp\Server\Server;
+use Mcp\Server\RequestContext;
+use Mcp\Schema\Request\CallToolRequest;
 use Mcp\Schema\Content\TextContent;
 use Mcp\Schema\Result\CallToolResult;
 use Mcp\Schema\ToolAnnotations;
@@ -22,6 +24,7 @@ final class McpController
     public function __construct(
         private readonly ManagementTokenStore $tokens,
         private readonly ServerReadService $servers,
+        private readonly InventoryOperations $inventory,
         private readonly string $publicBaseUrl,
         private readonly string $version,
     ) {
@@ -69,6 +72,33 @@ final class McpController
                 ],
             );
         }
+        foreach (InventoryOperations::definitions() as $name => $definition) {
+            if (!$principal->allows($definition['scope']) || ($definition['global'] && $principal->serverIds !== null)) {
+                continue;
+            }
+            $builder->addTool(
+                function (RequestContext $context) use ($principal, $name): CallToolResult {
+                    $call = $context->getRequest();
+                    if (!$call instanceof CallToolRequest) {
+                        return CallToolResult::error([new TextContent('Invalid tool request.')]);
+                    }
+                    return $this->safeResult(fn () => $this->inventory->execute($principal, $name, $call->arguments));
+                },
+                name: $name,
+                description: match ($name) {
+                    'create_server' => 'Create a monitored server and its default agent configuration; credentials are not issued.',
+                    'update_server' => 'Patch a monitored server profile; omitted fields stay unchanged.',
+                    'delete_server' => 'Permanently delete a monitored server and its monitoring data. Requires explicit confirmation and request key.',
+                    'delete_group' => 'Delete a group and ungroup its members. Requires explicit confirmation and request key.',
+                    'update_group' => 'Patch group metadata; omitted fields stay unchanged.',
+                    'create_group' => 'Create a monitoring group.',
+                    'get_group' => 'Read group metadata by ID.',
+                    default => 'List monitoring groups with cursor pagination.',
+                },
+                annotations: new ToolAnnotations(readOnlyHint: !$definition['write'], destructiveHint: str_starts_with($name,'delete_'), idempotentHint: true, openWorldHint: false),
+                inputSchema: ['type'=>'object','properties'=>$definition['properties'],'required'=>$definition['required'],'additionalProperties'=>false],
+            );
+        }
         $transport = new StreamableHttpTransport(
             $request,
             new ResponseFactory(),
@@ -102,6 +132,8 @@ final class McpController
                 [new TextContent(json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES))],
                 structuredContent: $data
             );
+        } catch (OperationException $e) {
+            return CallToolResult::error([new TextContent($e->getMessage())]);
         } catch (Throwable) {
             return CallToolResult::error([new TextContent('Unable to complete the monitoring request.')]);
         }

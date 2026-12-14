@@ -1,7 +1,7 @@
 <?php
 return [
     'management.title' => 'API and MCP tokens',
-    'management.help' => 'Create separate credentials for integrations. Only server read access is implemented in this development slice. Tokens belong to the current administrator.',
+    'management.help' => 'Create separate credentials for integrations. Tokens belong to the current administrator.',
     'management.invalid' => 'Invalid token settings.',
     'management.once' => 'Copy the token now. It cannot be shown again.',
     'management.hide' => 'Hide token',
@@ -20,4 +20,11 @@ return [
     'management.active' => 'Active',
     'management.revoke' => 'Revoke',
     'management.empty' => 'No tokens',
+    'management.scope.servers:read' => 'Read servers',
+    'management.scope.servers:write' => 'Create and change server profiles',
+    'management.scope.servers:delete' => 'Delete servers (including monitoring history)',
+    'management.scope.groups:read' => 'Read groups',
+    'management.scope.groups:write' => 'Create and edit groups',
+    'management.scope.groups:delete' => 'Delete groups',
+    'management.scope_help' => 'Group permissions and creating servers require all-server access. Deletion is a separate permission.',
 ];

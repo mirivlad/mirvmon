@@ -11,7 +11,7 @@ use PDO;
 final class ManagementTokenStore
 {
     public const PREFIX = 'mvm_';
-    public const SCOPES = ['servers:read'];
+    public const SCOPES = ['servers:read', 'servers:write', 'servers:delete', 'groups:read', 'groups:write', 'groups:delete'];
 
     public function __construct(private readonly PDO $pdo)
     {
@@ -25,6 +25,9 @@ final class ManagementTokenStore
     public function issue(int $ownerId, string $name, array $scopes, ?array $serverIds, DateTimeImmutable $expiresAt): array
     {
         $name = trim($name);
+        if ($serverIds !== null && array_intersect($scopes, ['groups:read', 'groups:write', 'groups:delete']) !== []) {
+            throw new InvalidArgumentException('Group permissions require all-server access.');
+        }
         if ($name === '' || strlen($name) > 100 || $scopes === [] || array_diff($scopes, self::SCOPES) !== []
             || $expiresAt <= new DateTimeImmutable() || $expiresAt > new DateTimeImmutable('+365 days')
             || ($serverIds !== null && ($serverIds === [] || count($serverIds) > 1000))) {

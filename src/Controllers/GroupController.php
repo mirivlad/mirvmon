@@ -98,12 +98,7 @@ final class GroupController
     public function store(Request $request, Response $response, array $args): Response
     {
         try {
-            $group = $this->validatedGroup($request->getParsedBody());
-            $statement = $this->pdo->prepare(
-                'INSERT INTO monitoring_groups (name, description, icon, color)
-                 VALUES (:name, :description, :icon, :color)'
-            );
-            $statement->execute($group);
+            (new \App\Services\InventoryService($this->pdo, $this->translator))->createGroup($request->getParsedBody());
             $this->flashKey('group.flash.created', 'success');
             return $this->redirect($response, '/groups');
         } catch (InvalidArgumentException $exception) {
@@ -137,13 +132,7 @@ final class GroupController
             return $this->redirect($response, '/groups');
         }
         try {
-            $group = $this->validatedGroup($request->getParsedBody());
-            $statement = $this->pdo->prepare(
-                'UPDATE monitoring_groups
-                 SET name = :name, description = :description, icon = :icon, color = :color
-                 WHERE id = :id'
-            );
-            $statement->execute(['id' => $groupId, ...$group]);
+            (new \App\Services\InventoryService($this->pdo, $this->translator))->updateGroup($groupId, $request->getParsedBody());
             $this->flashKey('group.flash.updated', 'success');
             return $this->redirect($response, '/groups');
         } catch (InvalidArgumentException $exception) {
@@ -163,9 +152,7 @@ final class GroupController
             return $this->redirect($response, '/groups');
         }
         try {
-            $statement = $this->pdo->prepare('DELETE FROM monitoring_groups WHERE id = :id');
-            $statement->execute(['id' => $groupId]);
-            $deleted = $statement->rowCount() === 1;
+            $deleted = (new \App\Services\InventoryService($this->pdo, $this->translator))->deleteGroup($groupId);
             $this->flashKey(
                 $deleted ? 'group.flash.deleted' : 'group.flash.not_found',
                 $deleted ? 'success' : 'error'
@@ -317,37 +304,6 @@ final class GroupController
         $statement->execute(['id' => $groupId]);
         $group = $statement->fetch();
         return is_array($group) ? $group : null;
-    }
-
-    /** @return array{name: string, description: ?string, icon: string, color: string} */
-    private function validatedGroup(mixed $body): array
-    {
-        $body = is_array($body) ? $body : [];
-        $name = trim((string) ($body['name'] ?? ''));
-        if (preg_match('/^.{1,100}$/us', $name) !== 1 || preg_match('/\S/u', $name) !== 1) {
-            throw new InvalidArgumentException($this->translator->trans('group.validation.name'));
-        }
-        $description = trim((string) ($body['description'] ?? ''));
-        if (preg_match('/^.{0,5000}$/us', $description) !== 1) {
-            throw new InvalidArgumentException($this->translator->trans('group.validation.description'));
-        }
-        $icon = trim((string) ($body['icon'] ?? 'fa-server'));
-        if (preg_match('/^fa-[a-z0-9-]{1,47}$/', $icon) !== 1) {
-            throw new InvalidArgumentException($this->translator->trans('group.validation.icon'));
-        }
-        $color = trim((string) ($body['color'] ?? '#3157d5'));
-        if ($color === '') {
-            $color = '#3157d5';
-        }
-        if (preg_match('/^#[0-9a-f]{6}$/i', $color) !== 1) {
-            throw new InvalidArgumentException($this->translator->trans('group.validation.color'));
-        }
-        return [
-            'name' => $name,
-            'description' => $description === '' ? null : $description,
-            'icon' => $icon,
-            'color' => strtolower($color),
-        ];
     }
 
     private function flashKey(string $key, string $type): void

@@ -1,0 +1,202 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Management;
+
+use App\Repositories\AuditLogRepository;
+use App\Services\InventoryService;
+use PDO;
+use Throwable;
+
+final class InventoryOperations
+{
+    public function __construct(private readonly PDO $pdo, private readonly InventoryService $inventory)
+    {
+    }
+
+    /** @return array<string,array{scope:string,global:bool,write:bool,properties:array<string,array<string,mixed>>,required:list<string>}> */
+    public static function definitions(): array
+    {
+        $id = ['type' => 'integer', 'minimum' => 1];
+        $name = ['type' => 'string', 'minLength' => 1, 'maxLength' => 100];
+        $server = ['name' => $name, 'address' => ['type' => ['string','null'], 'maxLength' => 255],
+            'description' => ['type' => ['string','null'], 'maxLength' => 5000], 'group_id' => ['type' => ['integer','null'], 'minimum' => 1]];
+        $group = ['name' => $name, 'description' => $server['description'],
+            'icon' => ['type' => 'string', 'pattern' => '^fa-[a-z0-9-]{1,47}$'],
+            'color' => ['type' => 'string', 'pattern' => '^#[0-9a-fA-F]{6}$']];
+        $key = ['request_key' => ['type' => 'string', 'pattern' => '^[A-Za-z0-9_.:-]{1,128}$']];
+        $confirmed = ['confirmed' => ['type' => 'boolean', 'const' => true]];
+        return [
+            'list_groups' => ['scope'=>'groups:read','global'=>true,'write'=>false,'properties'=>[
+                'after'=>['type'=>'integer','minimum'=>0], 'limit'=>['type'=>'integer','minimum'=>1,'maximum'=>100]],'required'=>[]],
+            'get_group' => ['scope'=>'groups:read','global'=>true,'write'=>false,'properties'=>['id'=>$id],'required'=>['id']],
+            'create_server' => ['scope'=>'servers:write','global'=>true,'write'=>true,'properties'=>$server+$key,'required'=>['name','request_key']],
+            'update_server' => ['scope'=>'servers:write','global'=>false,'write'=>true,'properties'=>['id'=>$id]+$server+$key,'required'=>['id','request_key']],
+            'delete_server' => ['scope'=>'servers:delete','global'=>false,'write'=>true,'properties'=>['id'=>$id]+$confirmed+$key,'required'=>['id','confirmed','request_key']],
+            'create_group' => ['scope'=>'groups:write','global'=>true,'write'=>true,'properties'=>$group+$key,'required'=>['name','request_key']],
+            'update_group' => ['scope'=>'groups:write','global'=>true,'write'=>true,'properties'=>['id'=>$id]+$group+$key,'required'=>['id','request_key']],
+            'delete_group' => ['scope'=>'groups:delete','global'=>true,'write'=>true,'properties'=>['id'=>$id]+$confirmed+$key,'required'=>['id','confirmed','request_key']],
+        ];
+    }
+
+    /** @param array<string,mixed> $input
+     * @return array<string,mixed> */
+    public function execute(ManagementPrincipal $principal, string $operation, array $input): array
+    {
+        $definition = self::definitions()[$operation] ?? null;
+        if ($definition === null) {
+            throw new OperationException(404, 'Operation not found.');
+        }
+        if (!$principal->allows($definition['scope']) || ($definition['global'] && $principal->serverIds !== null)) {
+            throw new OperationException(403, 'Access denied.');
+        }
+        if (array_diff_key($input, $definition['properties']) !== [] || array_diff($definition['required'], array_keys($input)) !== []) {
+            throw new OperationException(400, 'Invalid operation arguments.');
+        }
+        foreach ($input as $field => $value) {
+            $schema = $definition['properties'][$field];
+            $types = (array) $schema['type'];
+            $type = match (true) {is_int($value) => 'integer', is_string($value) => 'string', is_bool($value) => 'boolean', $value === null => 'null', default => 'invalid'};
+            if (!in_array($type, $types, true)
+                || (is_int($value) && ($value < ($schema['minimum'] ?? PHP_INT_MIN) || $value > ($schema['maximum'] ?? PHP_INT_MAX)))
+                || (is_string($value) && (strlen($value) < ($schema['minLength'] ?? 0) || strlen($value) > ($schema['maxLength'] ?? 10000)
+                    || (isset($schema['pattern']) && preg_match('~'.$schema['pattern'].'~D', $value) !== 1)))
+                || (array_key_exists('const', $schema) && $schema['const'] !== $value)) {
+                throw new OperationException(400, 'Invalid field: ' . $field);
+            }
+        }
+        if (str_ends_with($operation, '_server') && isset($input['id']) && !$principal->allowsServer((int) $input['id'])) {
+            throw new OperationException(404, 'Resource not found.');
+        }
+        if (!$definition['write']) {
+            return $this->read($operation, $input);
+        }
+
+        $key = (string) $input['request_key'];
+        unset($input['request_key']);
+        ksort($input);
+        $hash = hash('sha256', json_encode([$operation, $input], JSON_THROW_ON_ERROR));
+        $owns = !$this->pdo->inTransaction();
+        if ($owns) {
+            $this->pdo->beginTransaction();
+        } else {
+            $this->pdo->exec('SAVEPOINT management_operation');
+        }
+        try {
+            $claim = $this->pdo->prepare('INSERT INTO management_requests (token_id,request_key,request_hash)
+                VALUES (:token,:key,:hash) ON CONFLICT DO NOTHING');
+            $claim->execute(['token'=>$principal->tokenId,'key'=>$key,'hash'=>$hash]);
+            $query = $this->pdo->prepare('SELECT request_hash,result FROM management_requests WHERE token_id=:token AND request_key=:key FOR UPDATE');
+            $query->execute(['token'=>$principal->tokenId,'key'=>$key]);
+            $row = $query->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($row) || !hash_equals((string) $row['request_hash'], $hash)) {
+                throw new OperationException(409, 'Request key already used with different arguments.');
+            }
+            if ($row['result'] !== null) {
+                $result = json_decode((string) $row['result'], true, 512, JSON_THROW_ON_ERROR);
+            } else {
+                $result = $this->mutate($principal, $operation, $input);
+                $username = $this->pdo->prepare('SELECT username FROM users WHERE id=:id');
+                $username->execute(['id'=>$principal->userId]);
+                (new AuditLogRepository($this->pdo))->append($principal->userId, (string) $username->fetchColumn(), 'admin',
+                    'management.' . $operation, str_ends_with($operation,'_server') ? 'server' : 'group',
+                    (string) $result['id'], null, $operation, ['credential_id'=>$principal->tokenId]);
+                $this->pdo->prepare('UPDATE management_requests SET result=CAST(:result AS jsonb) WHERE token_id=:token AND request_key=:key')
+                    ->execute(['result'=>json_encode($result,JSON_THROW_ON_ERROR),'token'=>$principal->tokenId,'key'=>$key]);
+            }
+            if ($owns) {
+                $this->pdo->commit();
+            } else {
+                $this->pdo->exec('RELEASE SAVEPOINT management_operation');
+            }
+            return $result;
+        } catch (Throwable $e) {
+            if ($owns) {
+                $this->pdo->rollBack();
+            } else {
+                $this->pdo->exec('ROLLBACK TO SAVEPOINT management_operation');
+                $this->pdo->exec('RELEASE SAVEPOINT management_operation');
+            }
+            if ($e instanceof \InvalidArgumentException) {
+                throw new OperationException(400, 'Invalid profile.');
+            }
+            throw $e;
+        }
+    }
+
+    /** @param array<string,mixed> $input
+     * @return array<string,mixed> */
+    private function read(string $operation, array $input): array
+    {
+        if ($operation === 'get_group') {
+            return $this->profile('monitoring_groups', (int)$input['id'], false);
+        }
+        $limit = (int)($input['limit'] ?? 50);
+        $stmt = $this->pdo->prepare('SELECT id,name,description,icon,color FROM monitoring_groups WHERE id>:after ORDER BY id LIMIT '.$limit);
+        $stmt->execute(['after'=>(int)($input['after'] ?? 0)]);
+        $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        return ['items'=>$items,'next_after'=>count($items)===$limit ? (int)$items[array_key_last($items)]['id'] : null];
+    }
+
+    /** @param array<string,mixed> $input
+     * @return array<string,mixed> */
+    private function mutate(ManagementPrincipal $principal, string $operation, array $input): array
+    {
+        $id = (int)($input['id'] ?? 0);
+        unset($input['id'], $input['confirmed']);
+        switch ($operation) {
+            case 'create_server':
+                $id = $this->inventory->createServer($input);
+                break;
+            case 'create_group':
+                $id = $this->inventory->createGroup($input);
+                break;
+            case 'update_server':
+                if ($input === []) {
+                    throw new OperationException(400, 'No changes supplied.');
+                }
+                $old = $this->profile('servers', $id, true);
+                if ($principal->serverIds !== null && array_key_exists('group_id', $input) && $input['group_id'] !== $old['group_id']) {
+                    throw new OperationException(403, 'Moving groups requires unrestricted server access.');
+                }
+                $this->inventory->updateServerProfile($id, array_replace($old, $input));
+                break;
+            case 'update_group':
+                if ($input === []) {
+                    throw new OperationException(400, 'No changes supplied.');
+                }
+                $this->inventory->updateGroup($id, array_replace($this->profile('monitoring_groups',$id,true),$input));
+                break;
+            case 'delete_server':
+                $this->profile('servers',$id,true);
+                $this->inventory->deleteServer($id);
+                return ['id'=>$id,'deleted'=>true];
+            case 'delete_group':
+                $this->profile('monitoring_groups',$id,true);
+                $this->inventory->deleteGroup($id);
+                return ['id'=>$id,'deleted'=>true];
+            default:
+                throw new OperationException(404, 'Operation not found.');
+        }
+        return $this->profile(str_ends_with($operation,'_server') ? 'servers' : 'monitoring_groups',$id,false);
+    }
+
+    /** @return array<string,mixed> */
+    private function profile(string $table, int $id, bool $lock): array
+    {
+        $sql = $table === 'servers' ? 'SELECT id,name,address,description,group_id FROM servers' :
+            'SELECT id,name,description,icon,color FROM monitoring_groups';
+        $stmt = $this->pdo->prepare($sql.' WHERE id=:id'.($lock ? ' FOR UPDATE' : ''));
+        $stmt->execute(['id'=>$id]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new OperationException(404, 'Resource not found.');
+        }
+        $row['id'] = (int)$row['id'];
+        if (isset($row['group_id'])) {
+            $row['group_id'] = (int)$row['group_id'];
+        }
+        return $row;
+    }
+}

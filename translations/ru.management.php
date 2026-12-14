@@ -1,7 +1,7 @@
 <?php
 return [
     'management.title' => 'Токены API и MCP',
-    'management.help' => 'Создавайте отдельные учётные данные для интеграций. На данном этапе разработки реализовано только чтение серверов. Токены принадлежат текущему администратору.',
+    'management.help' => 'Создавайте отдельные учётные данные для интеграций. Токены принадлежат текущему администратору.',
     'management.invalid' => 'Некорректные параметры токена.',
     'management.once' => 'Скопируйте токен сейчас. Повторно показать его нельзя.',
     'management.hide' => 'Скрыть токен',
@@ -20,4 +20,11 @@ return [
     'management.active' => 'Активен',
     'management.revoke' => 'Отозвать',
     'management.empty' => 'Нет токенов',
+    'management.scope.servers:read' => 'Чтение серверов',
+    'management.scope.servers:write' => 'Создание и изменение профилей серверов',
+    'management.scope.servers:delete' => 'Удаление серверов (включая историю мониторинга)',
+    'management.scope.groups:read' => 'Чтение групп',
+    'management.scope.groups:write' => 'Создание и изменение групп',
+    'management.scope.groups:delete' => 'Удаление групп',
+    'management.scope_help' => 'Права на группы и создание серверов требуют доступа ко всем серверам. Удаление — отдельное разрешение.',
 ];

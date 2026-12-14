@@ -131,4 +131,73 @@ final class ManagementApiTest extends TestCase
         self::assertTrue($store->revoke($principal->tokenId, $owner));
         self::assertSame(401, $app->handle($request($base))->getStatusCode());
     }
+    public function testInventoryWritesShareAuthorizationIdempotencyAndAudit(): void
+    {
+        $owner = (int) self::$pdo->query("INSERT INTO users (username,password_hash,role) VALUES ('inventory-admin','not-used','admin') RETURNING id")->fetchColumn();
+        $store = new ManagementTokenStore(self::$pdo);
+        $token = $store->issue($owner, 'inventory', ManagementTokenStore::SCOPES, null, new DateTimeImmutable('+1 day'))['token'];
+        $app = AppFactory::create(Bootstrap::createContainer([
+            'app_env'=>'test','app_debug'=>false,'public_base_url'=>'https://monitor.example.test',
+            'app_key'=>base64_encode(str_repeat('k',32)),'setup_token'=>str_repeat('s',32),
+            'timezone'=>'UTC','trusted_proxies'=>[],'session_name'=>'mirvmon_management_test',
+            'session_secure'=>false,'max_request_bytes'=>4096,
+            'templates_path'=>dirname(__DIR__,3).'/templates','twig_cache'=>false,
+        ], self::$pdo));
+        $factory = new ServerRequestFactory();
+        $send = function (string $method, string $path, array $body = [], ?string $credential = null) use ($app,$factory,$token) {
+            $r = $factory->createServerRequest($method,'https://monitor.example.test/api/v1/management'.$path)
+                ->withHeader('Authorization','Bearer '.($credential ?? $token))->withHeader('Content-Type','application/json');
+            $r->getBody()->write(json_encode($body,JSON_THROW_ON_ERROR));
+            return $app->handle($r);
+        };
+        $decode = static fn ($response) => json_decode((string)$response->getBody(),true,512,JSON_THROW_ON_ERROR);
+        $group = $send('POST','/groups',['name'=>'Fixture group','request_key'=>'create-group']);
+        self::assertSame(201,$group->getStatusCode(),(string)$group->getBody());
+        $groupId = $decode($group)['id'];
+        $payload = ['name'=>'Fixture server','group_id'=>$groupId,'address'=>'fixture.example.test','request_key'=>'create-server'];
+        $created = $send('POST','/servers',$payload);
+        self::assertSame(201,$created->getStatusCode(),(string)$created->getBody());
+        $id = $decode($created)['id'];
+        self::assertSame($id,$decode($send('POST','/servers',$payload))['id']);
+        self::assertSame(409,$send('POST','/servers',array_replace($payload,['name'=>'different']))->getStatusCode());
+        self::assertSame(1,(int)self::$pdo->query('SELECT count(*) FROM agent_configs WHERE server_id='.$id)->fetchColumn());
+        self::assertSame(1,(int)self::$pdo->query("SELECT count(*) FROM audit_log WHERE action='management.create_server' AND object_id='".$id."'")->fetchColumn());
+        $restricted = $store->issue($owner,'limited',['servers:read','servers:write','servers:delete'],[$id],new DateTimeImmutable('+1 day'))['token'];
+        $other = (int) self::$pdo->query("INSERT INTO servers (name) VALUES ('another fixture') RETURNING id")->fetchColumn();
+        self::assertSame(404,$send('PATCH','/servers/'.$other,['name'=>'blocked','request_key'=>'block'],$restricted)->getStatusCode());
+        self::assertSame(403,$send('POST','/servers',['name'=>'blocked','request_key'=>'block'],$restricted)->getStatusCode());
+        self::assertSame(403,$send('GET','/groups',[],$restricted)->getStatusCode());
+        self::assertSame(403,$send('PATCH','/servers/'.$id,['group_id'=>null,'request_key'=>'move'],$restricted)->getStatusCode());
+        $patch = $send('PATCH','/servers/'.$id,['description'=>'new description','request_key'=>'patch'],$restricted);
+        self::assertSame(200,$patch->getStatusCode(),(string)$patch->getBody());
+        self::assertSame('Fixture server',$decode($patch)['name']);
+        self::assertSame('fixture.example.test',$decode($patch)['address']);
+        self::assertSame('new description',$decode($patch)['description']);
+        $rpc = function (string $method, array $params = []) use ($app,$factory,$token) {
+            $r = $factory->createServerRequest('POST','https://monitor.example.test/mcp')
+                ->withHeader('Authorization','Bearer '.$token)->withHeader('Content-Type','application/json')
+                ->withHeader('Accept','application/json, text/event-stream')->withHeader('MCP-Protocol-Version','2025-11-25');
+            $r->getBody()->write(json_encode(['jsonrpc'=>'2.0','id'=>1,'method'=>$method,'params'=>(object)$params],JSON_THROW_ON_ERROR));
+            return $app->handle($r);
+        };
+        $tools = $decode($rpc('tools/list'));
+        self::assertContains('create_server',array_column($tools['result']['tools'],'name'));
+        $replay = $decode($rpc('tools/call',['name'=>'create_server','arguments'=>$payload]));
+        self::assertFalse($replay['result']['isError'],json_encode($replay));
+        self::assertSame($id,$replay['result']['structuredContent']['id']);
+        $mcpPatch = $decode($rpc('tools/call',['name'=>'update_group','arguments'=>['id'=>$groupId,'name'=>'Renamed','request_key'=>'patch-group']]));
+        self::assertFalse($mcpPatch['result']['isError'],json_encode($mcpPatch));
+        self::assertSame('Renamed',$mcpPatch['result']['structuredContent']['name']);
+        self::assertSame(400,$send('DELETE','/servers/'.$id,['request_key'=>'delete'])->getStatusCode());
+        self::assertSame(400,$send('DELETE','/servers/'.$id,['request_key'=>'delete','confirmed'=>false])->getStatusCode());
+        $readOnly = $store->issue($owner,'read-only',['servers:read'],null,new DateTimeImmutable('+1 day'))['token'];
+        self::assertSame(403,$send('DELETE','/servers/'.$id,['request_key'=>'delete','confirmed'=>true],$readOnly)->getStatusCode());
+        $delete = $send('DELETE','/servers/'.$id,['request_key'=>'delete','confirmed'=>true]);
+        self::assertSame(200,$delete->getStatusCode(),(string)$delete->getBody());
+        self::assertTrue($decode($delete)['deleted']);
+        self::assertSame(200,$send('DELETE','/servers/'.$id,['request_key'=>'delete','confirmed'=>true])->getStatusCode());
+        self::assertSame(404,$send('GET','/servers/'.$id)->getStatusCode());
+        self::assertSame(200,$send('DELETE','/groups/'.$groupId,['request_key'=>'delete-group','confirmed'=>true])->getStatusCode());
+    }
+
 }

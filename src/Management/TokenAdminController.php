@@ -36,6 +36,10 @@ final class TokenAdminController
         $name = $body['name'] ?? null;
         $days = filter_var($body['days'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 365]]);
         $mode = $body['access'] ?? null;
+        $scopes = $body['scopes'] ?? [];
+        if (!is_array($scopes) || !array_is_list($scopes) || array_filter($scopes, 'is_string') !== $scopes) {
+            return $this->invalid($response);
+        }
         $ids = null;
         if ($mode === 'selected') {
             $raw = $body['server_ids'] ?? '';
@@ -57,7 +61,7 @@ final class TokenAdminController
 
         $this->pdo->beginTransaction();
         try {
-            $credential = $this->tokens->issue($this->owner(), $name, ['servers:read'], $ids, new DateTimeImmutable('+' . $days . ' days'));
+            $credential = $this->tokens->issue($this->owner(), $name, $scopes, $ids, new DateTimeImmutable('+' . $days . ' days'));
             $this->audit('management_token.issue', $credential['id']);
             $this->pdo->commit();
         } catch (InvalidArgumentException) {
@@ -119,6 +123,7 @@ final class TokenAdminController
     {
         return $this->twig->render($response->withHeader('Cache-Control', 'no-store'), 'admin/api-tokens.twig', [
             'title' => $this->translator->trans('management.title'),
+            'scopes' => ManagementTokenStore::SCOPES,
             'tokens' => $this->tokens->listForOwner($this->owner()),
             'credential' => $credential,
             'invalid' => $invalid,

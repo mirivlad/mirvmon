@@ -20,7 +20,14 @@
     <div class="row g-3">
         <div class="col-md-8"><label for="token-name" class="form-label">{{ t('management.name') }}</label><input id="token-name" name="name" class="form-control" maxlength="100" required></div>
         <div class="col-md-4"><label for="token-days" class="form-label">{{ t('management.days') }}</label><input id="token-days" name="days" type="number" min="1" max="365" value="90" class="form-control" required></div>
-        <div class="col-12"><span class="fw-semibold">{{ t('management.scope') }}</span> <code>servers:read</code></div>
+        <div class="col-12">
+            <fieldset><legend class="h6">{{ t('management.scope') }}</legend>
+            {% for scope in scopes %}
+            <div class="form-check"><input class="form-check-input" type="checkbox" name="scopes[]" value="{{ scope }}" id="scope-{{ loop.index }}" {{ scope == 'servers:read' ? 'checked' : '' }}><label class="form-check-label" for="scope-{{ loop.index }}">{{ t('management.scope.' ~ scope) }} <code>{{ scope }}</code></label></div>
+            {% endfor %}
+            <p class="form-text">{{ t('management.scope_help') }}</p>
+            </fieldset>
+        </div>
         <div class="col-12">
             <fieldset>
                 <legend class="h6">{{ t('management.access') }}</legend>
@@ -41,7 +48,7 @@
 <tbody>
 {% for token in tokens %}
 <tr>
-<td>{{ token.name }} <small class="text-muted">#{{ token.id }}</small></td>
+<td>{{ token.name }} <small class="text-muted">#{{ token.id }}</small><div class="small text-muted">{{ token.scopes }}</div></td>
 <td>{{ token.server_ids is null ? t('management.all') : token.server_ids }}</td>
 <td>{{ token.expires_at|date('d.m.Y H:i') }}</td>
 <td>{{ token.revoked_at ? t('management.revoked') : (token.expires_at|date('U') <= 'now'|date('U') ? t('management.expired') : t('management.active')) }}</td>

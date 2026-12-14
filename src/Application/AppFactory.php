@@ -212,10 +212,12 @@ final class AppFactory
             new \App\Repositories\ServerRepository($pdo),
             new \App\Services\ServerStatusService(new \App\Services\ServerPlatformService())
         );
-        $management = new \App\Management\ManagementController($managementTokens, $managementServers);
+        $inventory = new \App\Management\InventoryOperations($pdo, new \App\Services\InventoryService($pdo, $translator));
+        $management = new \App\Management\ManagementController($managementTokens, $managementServers, $inventory);
         $mcp = new \App\Management\McpController(
             $managementTokens,
             $managementServers,
+            $inventory,
             (string) ($settings['public_base_url'] ?? ''),
             (string) ($settings['app_version'] ?? 'development')
         );
@@ -226,6 +228,23 @@ final class AppFactory
         ) use ($management): ResponseInterface {
             return $management->getServer($request, $response, (string) $args['id']);
         });
+
+        foreach ([
+            ['GET', '/groups', 'list_groups'],
+            ['GET', '/groups/{id:[0-9]+}', 'get_group'],
+            ['POST', '/groups', 'create_group'],
+            ['PATCH', '/groups/{id:[0-9]+}', 'update_group'],
+            ['DELETE', '/groups/{id:[0-9]+}', 'delete_group'],
+            ['POST', '/servers', 'create_server'],
+            ['PATCH', '/servers/{id:[0-9]+}', 'update_server'],
+            ['DELETE', '/servers/{id:[0-9]+}', 'delete_server'],
+        ] as [$method, $path, $operation]) {
+            $app->map([$method], '/api/v1/management' . $path, static function (
+                ServerRequestInterface $request, ResponseInterface $response, array $args
+            ) use ($management, $operation): ResponseInterface {
+                return $management->inventoryOperation($request, $response, $operation, $args['id'] ?? null);
+            });
+        }
 
         $app->post('/api/v1/metrics', self::controller($container, MetricsController::class, 'collectMetrics'));
         $app->get('/api/v1/agent/config', self::controller($container, AgentController::class, 'getAgentConfig'));

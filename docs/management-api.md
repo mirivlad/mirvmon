@@ -72,3 +72,36 @@ Complete read and write operation coverage (including servers and agents),
 group/site scope rules, mutation idempotency, security/backup-restore review,
 OpenAPI, network probe types, and client and browser acceptance testing.
 This is a development branch, not a supported release.
+
+## Inventory management
+
+| REST (under /api/v1/management) | MCP tool | Scope |
+| --- | --- | --- |
+| GET /groups | list_groups | groups:read |
+| GET /groups/{id} | get_group | groups:read |
+| POST /groups | create_group | groups:write |
+| PATCH /groups/{id} | update_group | groups:write |
+| DELETE /groups/{id} | delete_group | groups:delete |
+| POST /servers | create_server | servers:write |
+| PATCH /servers/{id} | update_server | servers:write |
+| DELETE /servers/{id} | delete_server | servers:delete |
+
+JSON request bodies are used for mutations. MCP uses the same arguments with
+an integer id for existing resources. All writes require a unique request_key
+(1–128 ASCII letters/digits or underscore, dot, colon, hyphen). An exact
+retry under the same token returns the stored result, including across REST
+and MCP; changed arguments return conflict. The business change, audit event
+and stored result are transactional. Deletions require confirmed=true and a
+separate delete scope. Deleting a server removes its monitoring data; deleting
+a group ungroups its members. Only test fixtures were deleted in development.
+
+Creation requires name; server profiles support address, description and
+group_id. Group profiles support description, icon and color. PATCH preserves
+omitted fields; nullable fields may be explicitly cleared. Server creation
+initializes default agent configuration but never returns agent credentials.
+Group operations and server creation require unrestricted server access.
+Restricted server tokens may update or delete their own listed IDs, but may
+not move a server to another group. Read and write/delete scopes are separate.
+
+Remaining server configuration operations (agent settings/updates, monitored
+services, thresholds, notification settings) are not part of this increment.

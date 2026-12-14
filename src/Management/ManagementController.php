@@ -12,6 +12,7 @@ final class ManagementController
     public function __construct(
         private readonly ManagementTokenStore $tokens,
         private readonly ServerReadService $servers,
+        private readonly InventoryOperations $inventory,
     ) {
     }
 
@@ -53,6 +54,45 @@ final class ManagementController
         $serverId = filter_var($id, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $server = $serverId === false ? null : $this->servers->get($principal, $serverId);
         return $server === null ? $this->error($response, 404, 'not_found') : $this->json($response, $server);
+    }
+
+    public function inventoryOperation(ServerRequestInterface $request, ResponseInterface $response, string $operation, ?string $rawId = null): ResponseInterface
+    {
+        $principal = $this->tokens->authenticate($request->getHeaderLine('Authorization'));
+        if ($principal === null) {
+            return $this->error($response, 401, 'unauthorized')->withHeader('WWW-Authenticate', 'Bearer');
+        }
+        if (!$this->tokens->consumeRequest($principal)) {
+            return $this->error($response, 429, 'rate_limited')->withHeader('Retry-After', '60');
+        }
+        $definition = InventoryOperations::definitions()[$operation] ?? null;
+        if ($definition === null) {
+            return $this->error($response, 404, 'not_found');
+        }
+        $input = $definition['write'] ? $request->getParsedBody() : $request->getQueryParams();
+        if (!is_array($input)) {
+            $input = [];
+        }
+        if (!$definition['write']) {
+            foreach (['after','limit'] as $field) {
+                if (isset($input[$field])) {
+                    $input[$field] = filter_var($input[$field], FILTER_VALIDATE_INT);
+                }
+            }
+        }
+        if ($rawId !== null) {
+            if (array_key_exists('id',$input)) {
+                return $this->error($response, 400, 'bad_request');
+            }
+            $input['id'] = filter_var($rawId, FILTER_VALIDATE_INT);
+        }
+        try {
+            return $this->json($response->withStatus(str_starts_with($operation, 'create_') ? 201 : 200),
+                $this->inventory->execute($principal, $operation, $input));
+        } catch (OperationException $e) {
+            $code = match ($e->status) {403=>'forbidden',404=>'not_found',409=>'conflict',default=>'bad_request'};
+            return $this->json($response->withStatus($e->status), ['error'=>['code'=>$code,'message'=>$e->getMessage()]]);
+        }
     }
 
     private function error(ResponseInterface $response, int $status, string $code): ResponseInterface
