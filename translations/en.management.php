@@ -1,0 +1,23 @@
+<?php
+return [
+    'management.title' => 'API and MCP tokens',
+    'management.help' => 'Create separate credentials for integrations. Only server read access is implemented in this development slice. Tokens belong to the current administrator.',
+    'management.invalid' => 'Invalid token settings.',
+    'management.once' => 'Copy the token now. It cannot be shown again.',
+    'management.hide' => 'Hide token',
+    'management.issue' => 'Create token',
+    'management.name' => 'Name',
+    'management.days' => 'Validity (days)',
+    'management.scope' => 'Permission:',
+    'management.access' => 'Server access',
+    'management.selected' => 'Only selected server IDs',
+    'management.ids' => 'Server IDs, comma separated',
+    'management.all' => 'All servers',
+    'management.expires' => 'Expires',
+    'management.status' => 'Status',
+    'management.revoked' => 'Revoked',
+    'management.expired' => 'Expired',
+    'management.active' => 'Active',
+    'management.revoke' => 'Revoke',
+    'management.empty' => 'No tokens',
+];

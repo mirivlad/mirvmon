@@ -1,0 +1,134 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Integration\Management;
+
+use App\Application\AppFactory;
+use App\Application\Bootstrap;
+use App\Database\ConnectionFactory;
+use App\Database\Migrator;
+use App\Management\ManagementTokenStore;
+use DateTimeImmutable;
+use PDO;
+use PHPUnit\Framework\TestCase;
+use Slim\Psr7\Factory\ServerRequestFactory;
+
+final class ManagementApiTest extends TestCase
+{
+    private static PDO $pdo;
+
+    public static function setUpBeforeClass(): void
+    {
+        if (getenv('TEST_DB_HOST') === false) {
+            self::markTestSkipped('Set TEST_DB_* to run the TimescaleDB integration suite.');
+        }
+        self::$pdo = ConnectionFactory::connect([
+            'DB_HOST' => (string) getenv('TEST_DB_HOST'),
+            'DB_PORT' => (string) (getenv('TEST_DB_PORT') ?: '5432'),
+            'DB_NAME' => (string) getenv('TEST_DB_NAME'),
+            'DB_USERNAME' => (string) getenv('TEST_DB_USERNAME'),
+            'DB_PASSWORD' => (string) getenv('TEST_DB_PASSWORD'),
+            'DB_SSLMODE' => (string) (getenv('TEST_DB_SSLMODE') ?: 'disable'),
+        ]);
+        (new Migrator(self::$pdo, dirname(__DIR__, 3) . '/migrations'))->migrate();
+    }
+
+    protected function setUp(): void
+    {
+        self::$pdo->beginTransaction();
+    }
+
+    protected function tearDown(): void
+    {
+        if (self::$pdo->inTransaction()) {
+            self::$pdo->rollBack();
+        }
+    }
+
+    public function testServerScopeAndTokenLifecycle(): void
+    {
+        $owner = (int) self::$pdo->query("INSERT INTO users (username, password_hash, role) VALUES ('management-test-admin', 'not-used', 'admin') RETURNING id")->fetchColumn();
+        $allowed = (int) self::$pdo->query("INSERT INTO servers (name) VALUES ('allowed-server') RETURNING id")->fetchColumn();
+        $denied = (int) self::$pdo->query("INSERT INTO servers (name) VALUES ('denied-server') RETURNING id")->fetchColumn();
+        $store = new ManagementTokenStore(self::$pdo);
+        $token = $store->issue($owner, 'test', ['servers:read'], [$allowed], new DateTimeImmutable('+1 day'))['token'];
+        $principal = $store->authenticate('Bearer ' . $token);
+        self::assertNotNull($principal);
+        self::assertTrue($principal->allowsServer($allowed));
+        self::assertFalse($principal->allowsServer($denied));
+        self::assertSame(hash('sha256', $token), self::$pdo->query('SELECT token_hash FROM management_tokens WHERE id = ' . $principal->tokenId)->fetchColumn());
+
+        $app = AppFactory::create(Bootstrap::createContainer([
+            'app_env' => 'test',
+            'app_debug' => false,
+            'public_base_url' => 'https://monitor.example.test',
+            'app_key' => base64_encode(str_repeat('k', 32)),
+            'setup_token' => str_repeat('s', 32),
+            'timezone' => 'UTC',
+            'trusted_proxies' => [],
+            'session_name' => 'mirvmon_management_test',
+            'session_secure' => false,
+            'max_request_bytes' => 4096,
+            'templates_path' => dirname(__DIR__, 3) . '/templates',
+            'twig_cache' => false,
+        ], self::$pdo));
+        $factory = new ServerRequestFactory();
+        $base = '/api/v1/management/servers';
+        $request = fn (string $path) => $factory->createServerRequest('GET', $path)->withHeader('Authorization', 'Bearer ' . $token);
+        self::assertSame(401, $app->handle($factory->createServerRequest('GET', $base))->getStatusCode());
+        self::assertSame(401, $app->handle($factory->createServerRequest('GET', $base)->withHeader('Authorization', 'Bearer invalid'))->getStatusCode());
+
+        $response = $app->handle($request($base));
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('', $response->getHeaderLine('Set-Cookie'));
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+        $data = json_decode((string) $response->getBody(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame([$allowed], array_column($data['items'], 'id'));
+        self::assertArrayNotHasKey('token_hash', $data['items'][0]);
+        self::assertSame(200, $app->handle($request($base . '/' . $allowed))->getStatusCode());
+        self::assertSame(404, $app->handle($request($base . '/' . $denied))->getStatusCode());
+        self::assertSame(400, $app->handle($request($base)->withQueryParams(['limit' => '101']))->getStatusCode());
+        self::assertSame(200, $app->handle($request($base)->withQueryParams(['after' => (string) $allowed]))->getStatusCode());
+        $rpc = function (string $method, array $params = [], string $origin = '') use ($factory, $token, $app) {
+            $request = $factory->createServerRequest('POST', 'https://monitor.example.test/mcp')
+                ->withHeader('Authorization', 'Bearer ' . $token)
+                ->withHeader('Content-Type', 'application/json')
+                ->withHeader('Accept', 'application/json, text/event-stream')
+                ->withHeader('MCP-Protocol-Version', '2025-11-25');
+            $request->getBody()->write(json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => (object) $params], JSON_THROW_ON_ERROR));
+            if ($origin !== '') {
+                $request = $request->withHeader('Origin', $origin);
+            }
+            return $app->handle($request);
+        };
+        $init = $rpc('initialize', ['protocolVersion' => '2025-11-25', 'capabilities' => (object) [], 'clientInfo' => ['name' => 'test', 'version' => '1']]);
+        self::assertSame(200, $init->getStatusCode(), (string) $init->getBody());
+        self::assertSame('', $init->getHeaderLine('Mcp-Session-Id'));
+        $discovery = $rpc('tools/list');
+        self::assertSame(200, $discovery->getStatusCode(), (string) $discovery->getBody());
+        $tools = json_decode((string) $discovery->getBody(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertEqualsCanonicalizing(['list_servers', 'get_server'], array_column($tools['result']['tools'], 'name'));
+        $result = $rpc('tools/call', ['name' => 'list_servers', 'arguments' => (object) []]);
+        self::assertSame(200, $result->getStatusCode(), (string) $result->getBody());
+        self::assertStringContainsString('allowed-server', (string) $result->getBody());
+        self::assertStringNotContainsString('denied-server', (string) $result->getBody());
+        $deniedResult = $rpc('tools/call', ['name' => 'get_server', 'arguments' => ['server_id' => $denied]]);
+        $deniedData = json_decode((string) $deniedResult->getBody(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertTrue($deniedData['result']['isError']);
+
+        self::assertSame(403, $rpc('tools/list', [], 'https://untrusted.example.test')->getStatusCode());
+        self::$pdo->exec("UPDATE management_tokens SET rate_count = 120, rate_window = date_trunc('minute', statement_timestamp()) WHERE id = " . $principal->tokenId);
+        self::assertSame(429, $app->handle($request($base))->getStatusCode());
+        self::assertSame(429, $rpc('tools/list')->getStatusCode());
+        self::$pdo->exec("UPDATE management_tokens SET rate_count = 0 WHERE id = " . $principal->tokenId);
+        self::$pdo->exec("UPDATE users SET role = 'user' WHERE id = " . $owner);
+        self::assertSame(401, $app->handle($request($base))->getStatusCode());
+        self::$pdo->exec("UPDATE users SET role = 'admin' WHERE id = " . $owner);
+        self::$pdo->exec("UPDATE management_tokens SET expires_at = CURRENT_TIMESTAMP - INTERVAL '1 day' WHERE id = " . $principal->tokenId);
+        self::assertSame(401, $app->handle($request($base))->getStatusCode());
+        self::$pdo->exec("UPDATE management_tokens SET expires_at = CURRENT_TIMESTAMP + INTERVAL '1 day' WHERE id = " . $principal->tokenId);
+        self::assertTrue($store->revoke($principal->tokenId, $owner));
+        self::assertSame(401, $app->handle($request($base))->getStatusCode());
+    }
+}

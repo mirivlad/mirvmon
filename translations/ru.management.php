@@ -1,0 +1,23 @@
+<?php
+return [
+    'management.title' => 'Токены API и MCP',
+    'management.help' => 'Создавайте отдельные учётные данные для интеграций. На данном этапе разработки реализовано только чтение серверов. Токены принадлежат текущему администратору.',
+    'management.invalid' => 'Некорректные параметры токена.',
+    'management.once' => 'Скопируйте токен сейчас. Повторно показать его нельзя.',
+    'management.hide' => 'Скрыть токен',
+    'management.issue' => 'Создать токен',
+    'management.name' => 'Название',
+    'management.days' => 'Срок действия (дни)',
+    'management.scope' => 'Разрешение:',
+    'management.access' => 'Доступ к серверам',
+    'management.selected' => 'Только выбранные серверы',
+    'management.ids' => 'ID серверов через запятую',
+    'management.all' => 'Все серверы',
+    'management.expires' => 'Истекает',
+    'management.status' => 'Статус',
+    'management.revoked' => 'Отозван',
+    'management.expired' => 'Истёк',
+    'management.active' => 'Активен',
+    'management.revoke' => 'Отозвать',
+    'management.empty' => 'Нет токенов',
+];

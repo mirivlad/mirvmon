@@ -158,7 +158,16 @@ final class AppFactory
         });
         $protected->add($auditTrail)->add($csrf)->add($auth);
 
-        $administration = $app->group('/admin', function (RouteCollectorProxyInterface $group) use ($container): void {
+        $managementTokens = new \App\Management\ManagementTokenStore($pdo);
+        $tokenAdmin = new \App\Management\TokenAdminController($pdo, $managementTokens, $twig, $translator);
+        $administration = $app->group('/admin', function (RouteCollectorProxyInterface $group) use ($container, $tokenAdmin): void {
+            $group->get('/api-tokens', [$tokenAdmin, 'index']);
+            $group->post('/api-tokens', [$tokenAdmin, 'issue']);
+            $group->post('/api-tokens/{id:[0-9]+}/revoke', static function (
+                ServerRequestInterface $request, ResponseInterface $response, array $args
+            ) use ($tokenAdmin): ResponseInterface {
+                return $tokenAdmin->revoke($request, $response, (string) $args['id']);
+            });
             $group->get('/users', self::controller($container, AdminController::class, 'usersList'));
             $group->post('/users/save', self::controller($container, AdminController::class, 'saveUser'));
             $group->post('/users/{id}/delete', self::controller($container, AdminController::class, 'deleteUser'));
@@ -197,6 +206,27 @@ final class AppFactory
         });
         $administration->add($auditTrail)->add($csrf)->add($admin)->add($auth);
 
+        // Management credentials are independent of browser sessions and agent tokens.
+        $managementServers = new \App\Management\ServerReadService(
+            $pdo,
+            new \App\Repositories\ServerRepository($pdo),
+            new \App\Services\ServerStatusService(new \App\Services\ServerPlatformService())
+        );
+        $management = new \App\Management\ManagementController($managementTokens, $managementServers);
+        $mcp = new \App\Management\McpController(
+            $managementTokens,
+            $managementServers,
+            (string) ($settings['public_base_url'] ?? ''),
+            (string) ($settings['app_version'] ?? 'development')
+        );
+        $app->any('/mcp', [$mcp, 'handle']);
+        $app->get('/api/v1/management/servers', [$management, 'listServers']);
+        $app->get('/api/v1/management/servers/{id:[0-9]+}', static function (
+            ServerRequestInterface $request, ResponseInterface $response, array $args
+        ) use ($management): ResponseInterface {
+            return $management->getServer($request, $response, (string) $args['id']);
+        });
+
         $app->post('/api/v1/metrics', self::controller($container, MetricsController::class, 'collectMetrics'));
         $app->get('/api/v1/agent/config', self::controller($container, AgentController::class, 'getAgentConfig'));
         $app->post('/api/v1/agent/install', self::controller($container, AgentController::class, 'activateInstaller'));
@@ -223,6 +253,8 @@ final class AppFactory
                 '/readyz',
                 '/status',
                 '/api/v1/metrics',
+                '/api/v1/management/*',
+                '/mcp',
                 '/agent/binaries/*',
                 '/agent/install.sh',
                 '/agent/install.exe',
