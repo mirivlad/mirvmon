@@ -136,13 +136,25 @@ final class ManagementApiTest extends TestCase
         $owner = (int) self::$pdo->query("INSERT INTO users (username,password_hash,role) VALUES ('inventory-admin','not-used','admin') RETURNING id")->fetchColumn();
         $store = new ManagementTokenStore(self::$pdo);
         $token = $store->issue($owner, 'inventory', ManagementTokenStore::SCOPES, null, new DateTimeImmutable('+1 day'))['token'];
-        $app = AppFactory::create(Bootstrap::createContainer([
+        $container = Bootstrap::createContainer([
             'app_env'=>'test','app_debug'=>false,'public_base_url'=>'https://monitor.example.test',
             'app_key'=>base64_encode(str_repeat('k',32)),'setup_token'=>str_repeat('s',32),
             'timezone'=>'UTC','trusted_proxies'=>[],'session_name'=>'mirvmon_management_test',
             'session_secure'=>false,'max_request_bytes'=>4096,
             'templates_path'=>dirname(__DIR__,3).'/templates','twig_cache'=>false,
-        ], self::$pdo));
+        ], self::$pdo);
+        $artifactDir = sys_get_temp_dir().'/mirvmon-management-fixture-'.bin2hex(random_bytes(6));
+        mkdir($artifactDir,0700);
+        $manifest = ['version'=>'v0.4.3','artifacts'=>[]];
+        foreach (['linux-amd64'=>'mirvmon-agent-linux-amd64','windows-amd64'=>'mirvmon-agent-windows-amd64.exe','windows-legacy-amd64'=>'mirvmon-agent-windows-legacy-amd64.exe'] as $key=>$filename) {
+            file_put_contents($artifactDir.'/'.$filename,'test-artifact');
+            $manifest['artifacts'][$key]=['filename'=>$filename,'sha256'=>hash('sha256','test-artifact'),'size'=>13,'content_type'=>'application/octet-stream'];
+        }
+        file_put_contents($artifactDir.'/manifest.json',json_encode($manifest,JSON_THROW_ON_ERROR));
+        $catalog = \App\Services\AgentArtifactCatalog::load($artifactDir);
+        $container->set(\App\Services\AgentArtifactCatalog::class, static fn() => $catalog);
+        $app = AppFactory::create($container);
+        try {
         $factory = new ServerRequestFactory();
         $send = function (string $method, string $path, array $body = [], ?string $credential = null) use ($app,$factory,$token) {
             $r = $factory->createServerRequest($method,'https://monitor.example.test/api/v1/management'.$path)
@@ -213,6 +225,47 @@ final class ManagementApiTest extends TestCase
         self::assertFalse($mcpProcesses['result']['isError'],json_encode($mcpProcesses));
         self::assertSame(42,$mcpProcesses['result']['structuredContent']['top_cpu'][0]['pid']);
         self::assertStringNotContainsString('fixture-private-argument',json_encode($mcpProcesses));
+        $configPath = '/servers/'.$id.'/agent/config';
+        $configToken = $store->issue($owner,'config',['agents:configure','thresholds:write','agents:update'],[$id],new DateTimeImmutable('+1 day'))['token'];
+        self::assertSame(403,$send('PATCH',$configPath,['interval_seconds'=>120,'request_key'=>'cfg'],$diagnostic)->getStatusCode());
+        self::assertSame(404,$send('PATCH','/servers/'.$other.'/agent/config',['interval_seconds'=>120,'request_key'=>'cfg'],$configToken)->getStatusCode());
+        self::assertSame(400,$send('PATCH',$configPath,['interval_seconds'=>2,'request_key'=>'cfg'],$configToken)->getStatusCode());
+        $cfg = $send('PATCH',$configPath,['interval_seconds'=>120,'monitor_services'=>['nginx','postgresql'],'request_key'=>'cfg'],$configToken);
+        self::assertSame(200,$cfg->getStatusCode(),(string)$cfg->getBody());
+        self::assertSame(120,$decode($cfg)['interval_seconds']);
+        self::assertSame(['nginx','postgresql'],$decode($cfg)['monitor_services']);
+        self::assertSame(400,$send('PATCH',$configPath,['website_probe_enabled'=>true,'request_key'=>'unsafe'],$configToken)->getStatusCode());
+        $servicesPath = '/servers/'.$id.'/agent/services';
+        self::assertSame(200,$send('POST',$servicesPath,['service'=>'ssh','request_key'=>'add-service'],$configToken)->getStatusCode());
+        self::assertSame(400,$send('DELETE',$servicesPath,['service'=>'nginx','request_key'=>'remove-service'],$configToken)->getStatusCode());
+        self::assertSame(200,$send('DELETE',$servicesPath,['service'=>'nginx','confirmed'=>true,'request_key'=>'remove-service'],$configToken)->getStatusCode());
+        self::assertSame(['postgresql','ssh'],$decode($send('GET',$servicesPath))['items']);
+        self::assertSame(120,$decode($send('GET',$configPath))['interval_seconds']);
+        $thresholdPath = '/servers/'.$id.'/thresholds';
+        self::assertSame(400,$send('PUT',$thresholdPath,['metric'=>'cpu_load','warning'=>95,'critical'=>80,'request_key'=>'bad-threshold'],$configToken)->getStatusCode());
+        $set = $send('PUT',$thresholdPath,['metric'=>'cpu_load','warning'=>72.5,'critical'=>90,'duration'=>60,'request_key'=>'threshold'],$configToken);
+        self::assertSame(200,$set->getStatusCode(),(string)$set->getBody());
+        self::assertSame(72.5,$decode($set)['warning']);
+        self::assertSame(200,$send('PUT',$thresholdPath,['metric'=>'ram_used','warning'=>75,'critical'=>95,'request_key'=>'ram-threshold'],$configToken)->getStatusCode());
+        self::assertSame(2,count($decode($send('GET',$thresholdPath))['items']));
+        self::assertSame(400,$send('DELETE',$thresholdPath,['metric'=>'cpu_load','request_key'=>'delete-threshold'],$configToken)->getStatusCode());
+        self::assertSame(200,$send('DELETE',$thresholdPath,['metric'=>'cpu_load','confirmed'=>true,'request_key'=>'delete-threshold'],$configToken)->getStatusCode());
+        self::assertSame('ram_used',$decode($send('GET',$thresholdPath))['items'][0]['name']);
+        $mcpCfg = $decode($rpc('tools/call',['name'=>'update_agent_config','arguments'=>['id'=>$id,'enabled'=>false,'request_key'=>'disable-agent']]));
+        self::assertFalse($mcpCfg['result']['isError'],json_encode($mcpCfg));
+        self::assertFalse($mcpCfg['result']['structuredContent']['enabled']);
+        self::assertSame(120,$mcpCfg['result']['structuredContent']['interval_seconds']);
+        $updatePath = '/servers/'.$id.'/agent/update';
+        self::assertSame(400,$send('POST',$updatePath,['request_key'=>'update'],$configToken)->getStatusCode());
+        self::assertSame(409,$send('POST',$updatePath,['confirmed'=>true,'request_key'=>'update'],$configToken)->getStatusCode());
+        $fixture = self::$pdo->prepare("UPDATE servers SET agent_version='v0.4.2',agent_artifact='linux-amd64',agent_capabilities=CAST(:capabilities AS jsonb) WHERE id=:id");
+        $fixture->execute(['id'=>$id,'capabilities'=>'["self_update_v1"]']);
+        $queued = $send('POST',$updatePath,['confirmed'=>true,'request_key'=>'update'],$configToken);
+        self::assertSame(200,$queued->getStatusCode(),(string)$queued->getBody());
+        self::assertSame('v0.4.3',$decode($queued)['target_version']);
+        self::assertSame($decode($queued)['command_id'],$decode($send('POST',$updatePath,['confirmed'=>true,'request_key'=>'update'],$configToken))['command_id']);
+        self::assertSame(409,$send('POST',$updatePath,['confirmed'=>true,'request_key'=>'another-update'],$configToken)->getStatusCode());
+        self::assertSame('pending',$decode($send('GET',$updatePath))['state']);
         self::assertSame(400,$send('DELETE','/servers/'.$id,['request_key'=>'delete'])->getStatusCode());
         self::assertSame(400,$send('DELETE','/servers/'.$id,['request_key'=>'delete','confirmed'=>false])->getStatusCode());
         $readOnly = $store->issue($owner,'read-only',['servers:read'],null,new DateTimeImmutable('+1 day'))['token'];
@@ -223,6 +276,12 @@ final class ManagementApiTest extends TestCase
         self::assertSame(200,$send('DELETE','/servers/'.$id,['request_key'=>'delete','confirmed'=>true])->getStatusCode());
         self::assertSame(404,$send('GET','/servers/'.$id)->getStatusCode());
         self::assertSame(200,$send('DELETE','/groups/'.$groupId,['request_key'=>'delete-group','confirmed'=>true])->getStatusCode());
+        } finally {
+            foreach (glob($artifactDir.'/*') ?: [] as $file) {
+                unlink($file);
+            }
+            rmdir($artifactDir);
+        }
     }
 
 }

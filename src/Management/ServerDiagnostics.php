@@ -30,6 +30,7 @@ final class ServerDiagnostics
             'get_latest_metrics' => $this->latest($id, (string)($input['after_name'] ?? ''), (int)($input['limit'] ?? 50)),
             'get_services' => $this->services($id, (string)($input['after_name'] ?? ''), (int)($input['limit'] ?? 50)),
             'get_processes' => $this->processes($id, (int)($input['limit'] ?? 20)),
+            'list_monitored_services' => ['items'=>(new ServerRepository($this->pdo))->monitoredServices($id)],
             'get_agent_config' => $this->config($id),
             'get_agent_status' => $this->agentStatus($id),
             'list_metric_thresholds' => $this->thresholds($id, (string)($input['after_name'] ?? ''), (int)($input['limit'] ?? 50)),

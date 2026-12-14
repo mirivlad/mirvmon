@@ -11,7 +11,7 @@ use Throwable;
 
 final class InventoryOperations
 {
-    public function __construct(private readonly PDO $pdo, private readonly InventoryService $inventory)
+    public function __construct(private readonly PDO $pdo, private readonly InventoryService $inventory, private readonly AgentOperations $agents)
     {
     }
 
@@ -30,7 +30,22 @@ final class InventoryOperations
         $page = ['limit'=>['type'=>'integer','minimum'=>1,'maximum'=>100], 'after_name'=>['type'=>'string','maxLength'=>255]];
         $read = static fn (string $scope, array $properties, array $required = ['id']): array => [
             'scope'=>$scope,'global'=>false,'write'=>false,'properties'=>$properties,'required'=>$required];
+        $write = static fn(string $scope,array $properties,array $required): array => [
+            'scope'=>$scope,'global'=>false,'write'=>true,'properties'=>$properties,'required'=>$required];
+        $metric = ['type'=>'string','minLength'=>1,'maxLength'=>100];
+        $service = ['type'=>'string','minLength'=>1,'maxLength'=>255];
+        $seconds = ['type'=>'integer','minimum'=>0,'maximum'=>86400];
         return [
+            'update_agent_config' => $write('agents:configure',['id'=>$id,'interval_seconds'=>['type'=>'integer','minimum'=>10,'maximum'=>86400],
+                'enabled'=>['type'=>'boolean'],'monitor_services'=>['type'=>'array','items'=>$service,'maxItems'=>500]]+$key,['id','request_key']),
+            'list_monitored_services' => $read('agents:read',['id'=>$id]),
+            'add_monitored_service' => $write('agents:configure',['id'=>$id,'service'=>$service]+$key,['id','service','request_key']),
+            'remove_monitored_service' => $write('agents:configure',['id'=>$id,'service'=>$service]+$confirmed+$key,['id','service','confirmed','request_key']),
+            'set_metric_threshold' => $write('thresholds:write',['id'=>$id,'metric'=>$metric,'warning'=>['type'=>'number'],'critical'=>['type'=>'number'],
+                'duration'=>$seconds,'recovery'=>$seconds]+$key,['id','metric','warning','critical','request_key']),
+            'delete_metric_threshold' => $write('thresholds:write',['id'=>$id,'metric'=>$metric]+$confirmed+$key,['id','metric','confirmed','request_key']),
+            'update_agent' => $write('agents:update',['id'=>$id]+$confirmed+$key,['id','confirmed','request_key']),
+            'get_agent_update_status' => $read('agents:read',['id'=>$id]),
             'list_metric_types' => $read('diagnostics:read', ['id'=>$id,'after'=>['type'=>'integer','minimum'=>0],'limit'=>$page['limit']]),
             'get_metrics' => $read('diagnostics:read', ['id'=>$id,'metric'=>['type'=>'string','pattern'=>'^[A-Za-z0-9_.:-]{1,100}$'],'period'=>['type'=>'string','pattern'=>'^(1h|6h|24h|7d|30d|90d|1y)$']], ['id','metric']),
             'get_latest_metrics' => $read('diagnostics:read', ['id'=>$id]+$page),
@@ -68,8 +83,10 @@ final class InventoryOperations
         foreach ($input as $field => $value) {
             $schema = $definition['properties'][$field];
             $types = (array) $schema['type'];
-            $type = match (true) {is_int($value) => 'integer', is_string($value) => 'string', is_bool($value) => 'boolean', $value === null => 'null', default => 'invalid'};
-            if (!in_array($type, $types, true)
+            $type = match (true) {is_int($value) => 'integer', is_float($value) => 'number', is_array($value) && array_is_list($value) => 'array', is_string($value) => 'string', is_bool($value) => 'boolean', $value === null => 'null', default => 'invalid'};
+            if ((!in_array($type, $types, true) && !($type === 'integer' && in_array('number',$types,true)))
+                || (is_float($value) && !is_finite($value))
+                || (is_array($value) && (count($value) > ($schema['maxItems'] ?? 0) || array_filter($value,static fn(mixed $v):bool => !is_string($v) || trim($v)==='' || strlen($v)>255 || str_contains($v,"\0")) !== []))
                 || (is_int($value) && ($value < ($schema['minimum'] ?? PHP_INT_MIN) || $value > ($schema['maximum'] ?? PHP_INT_MAX)))
                 || (is_string($value) && (strlen($value) < ($schema['minLength'] ?? 0) || strlen($value) > ($schema['maxLength'] ?? 10000)
                     || (isset($schema['pattern']) && preg_match('~'.$schema['pattern'].'~D', $value) !== 1)))
@@ -111,7 +128,7 @@ final class InventoryOperations
                 $username = $this->pdo->prepare('SELECT username FROM users WHERE id=:id');
                 $username->execute(['id'=>$principal->userId]);
                 (new AuditLogRepository($this->pdo))->append($principal->userId, (string) $username->fetchColumn(), 'admin',
-                    'management.' . $operation, str_ends_with($operation,'_server') ? 'server' : 'group',
+                    'management.' . $operation, str_ends_with($operation,'_group') ? 'group' : 'server',
                     (string) $result['id'], null, $operation, ['credential_id'=>$principal->tokenId]);
                 $this->pdo->prepare('UPDATE management_requests SET result=CAST(:result AS jsonb) WHERE token_id=:token AND request_key=:key')
                     ->execute(['result'=>json_encode($result,JSON_THROW_ON_ERROR),'token'=>$principal->tokenId,'key'=>$key]);
@@ -140,6 +157,9 @@ final class InventoryOperations
      * @return array<string,mixed> */
     private function read(string $operation, array $input): array
     {
+        if ($operation === 'get_agent_update_status') {
+            return $this->agents->updateStatus((int)$input['id']);
+        }
         if (!in_array($operation, ['get_group','list_groups'], true)) {
             return (new ServerDiagnostics($this->pdo))->read($operation, (int)$input['id'], $input);
         }
@@ -191,7 +211,8 @@ final class InventoryOperations
                 $this->inventory->deleteGroup($id);
                 return ['id'=>$id,'deleted'=>true];
             default:
-                throw new OperationException(404, 'Operation not found.');
+                $this->profile('servers',$id,true);
+                return $this->agents->mutate($principal,$operation,$id,$input);
         }
         return $this->profile(str_ends_with($operation,'_server') ? 'servers' : 'monitoring_groups',$id,false);
     }

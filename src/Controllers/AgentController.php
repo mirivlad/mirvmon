@@ -13,6 +13,7 @@ use App\Services\AgentUpdateService;
 use App\Services\PublicUrlResolver;
 use Closure;
 use JsonException;
+use InvalidArgumentException;
 use PDO;
 use Psr\Http\Message\ResponseInterface as Response;
 use Psr\Http\Message\ServerRequestInterface as Request;
@@ -324,55 +325,17 @@ final class AgentController
         }
         $enabled = isset($body['enabled'])
             && filter_var($body['enabled'], FILTER_VALIDATE_BOOL);
-        if (array_key_exists('website_probe_enabled', $body)) {
-            $websiteProbeEnabled = filter_var(
-                $body['website_probe_enabled'],
-                FILTER_VALIDATE_BOOL
-            );
-        } else {
-            $currentProbe = $this->pdo->prepare(
-                'SELECT website_probe_enabled FROM agent_configs WHERE server_id = :server_id'
-            );
-            $currentProbe->execute(['server_id' => $serverId]);
-            $websiteProbeEnabled = $this->toBool($currentProbe->fetchColumn());
+        $websiteProbeEnabled = array_key_exists('website_probe_enabled', $body)
+            ? filter_var($body['website_probe_enabled'], FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE)
+            : null;
+        if (array_key_exists('website_probe_enabled', $body) && $websiteProbeEnabled === null) {
+            return $this->jsonError($response, 422, 'invalid_config');
         }
-
-        $statement = $this->pdo->prepare(
-            'INSERT INTO agent_configs (
-                server_id,
-                interval_seconds,
-                monitor_services,
-                enabled,
-                website_probe_enabled
-             ) VALUES (
-                :server_id,
-                :interval_seconds,
-                CAST(:monitor_services AS jsonb),
-                :enabled,
-                :website_probe_enabled
-             )
-             ON CONFLICT (server_id) DO UPDATE SET
-                interval_seconds = EXCLUDED.interval_seconds,
-                monitor_services = EXCLUDED.monitor_services,
-                enabled = EXCLUDED.enabled,
-                website_probe_enabled = EXCLUDED.website_probe_enabled'
-        );
-        $statement->execute([
-            'server_id' => $serverId,
-            'interval_seconds' => $interval,
-            'monitor_services' => json_encode(
-                array_values(array_unique($services)),
-                JSON_THROW_ON_ERROR
-            ),
-            'enabled' => $enabled,
-            'website_probe_enabled' => $websiteProbeEnabled,
-        ]);
-        $server = $this->pdo->prepare(
-            'UPDATE servers
-             SET service_check_enabled = :enabled
-             WHERE id = :server_id'
-        );
-        $server->execute(['server_id' => $serverId, 'enabled' => $enabled]);
+        try {
+            (new \App\Services\AgentSettingsService($this->pdo))->save($serverId, $interval, $services, $enabled, $websiteProbeEnabled);
+        } catch (InvalidArgumentException) {
+            return $this->jsonError($response, 422, 'invalid_config');
+        }
 
         return $this->json($response, ['saved' => true]);
     }

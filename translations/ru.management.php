@@ -29,4 +29,7 @@ return [
     'management.scope_help' => 'Права на группы и создание серверов требуют доступа ко всем серверам. Удаление — отдельное разрешение.',
     'management.scope.diagnostics:read' => 'Чтение диагностики (метрики, процессы, службы, пороги)',
     'management.scope.agents:read' => 'Чтение конфигурации и состояния агентов',
+    'management.scope.agents:configure' => 'Изменение настроек агента и наблюдаемых служб',
+    'management.scope.agents:update' => 'Запуск штатного обновления агентов',
+    'management.scope.thresholds:write' => 'Изменение и удаление порогов метрик',
 ];

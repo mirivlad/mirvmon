@@ -127,3 +127,38 @@ Process snapshots return at most 100 records per top list and omit command
 lines. Agent settings are a read-only projection; no credential hashes or
 installer secrets are returned. Server object restrictions apply to all
 diagnostics and agent reads.
+
+## Agent and threshold management
+
+| Method/path under /api/v1/management/servers/{id} | MCP tool | Scope |
+| --- | --- | --- |
+| PATCH /agent/config | update_agent_config | agents:configure |
+| GET /agent/services | list_monitored_services | agents:read |
+| POST /agent/services | add_monitored_service | agents:configure |
+| DELETE /agent/services | remove_monitored_service | agents:configure |
+| PUT /thresholds | set_metric_threshold | thresholds:write |
+| DELETE /thresholds | delete_metric_threshold | thresholds:write |
+| POST /agent/update | update_agent | agents:update |
+| GET /agent/update | get_agent_update_status | agents:read |
+
+Agent configuration is a patch of interval_seconds (10–86400), enabled and
+monitor_services (up to 500 strings, each up to 255 bytes). Omitted fields
+are preserved. Network probe settings are deliberately excluded from this
+scope because probe assignments affect websites. Services can also be added
+and removed individually. These operations configure observation, not the
+running state of an OS service.
+
+Threshold writes take metric (a known metric name), finite warning and critical
+numbers (critical >= warning), and optional duration/recovery in seconds
+(0–86400). Each write affects only one metric. Existing values or configured
+defaults supply omitted timing settings. Removing a threshold or monitored
+service requires confirmed=true, as does a self-update request.
+
+Agent updates use the existing typed artifact catalog and update queue, never
+a caller-provided binary, URL or shell command. Ineligible or already-running
+updates return conflict. The update status does not return agent credentials.
+
+All writes are scoped to the server and use the same transactional
+request_key replay/audit as inventory operations. A database restore revokes
+all restored management tokens and discards their request replay records;
+administrators must create fresh integration credentials after restore.

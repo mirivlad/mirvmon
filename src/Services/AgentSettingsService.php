@@ -1,0 +1,80 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Repositories\ServerRepository;
+use InvalidArgumentException;
+use PDO;
+use Throwable;
+
+final class AgentSettingsService
+{
+    public function __construct(private readonly PDO $pdo)
+    {
+    }
+
+    /** @param list<string> $services */
+    public function save(int $id, int $interval, array $services, bool $enabled, ?bool $probeEnabled = null): void
+    {
+        if ($interval < 10 || $interval > 86400 || !array_is_list($services) || count($services) > 500) {
+            throw new InvalidArgumentException('Invalid agent configuration.');
+        }
+        foreach ($services as $service) {
+            if (!is_string($service) || trim($service) === '' || strlen($service) > 255 || str_contains($service, "\0")) {
+                throw new InvalidArgumentException('Invalid monitored service.');
+            }
+        }
+        $owns = !$this->pdo->inTransaction();
+        if ($owns) {
+            $this->pdo->beginTransaction();
+        }
+        try {
+            $lock = $this->pdo->prepare('SELECT id FROM servers WHERE id=:id FOR UPDATE');
+            $lock->execute(['id'=>$id]);
+            if ($lock->fetchColumn() === false) {
+                throw new InvalidArgumentException('Server not found.');
+            }
+            $stmt = $this->pdo->prepare(
+                'INSERT INTO agent_configs (server_id,interval_seconds,monitor_services,enabled)
+                 VALUES (:id,:interval,CAST(:services AS jsonb),:enabled)
+                 ON CONFLICT (server_id) DO UPDATE SET interval_seconds=EXCLUDED.interval_seconds,
+                    monitor_services=EXCLUDED.monitor_services,enabled=EXCLUDED.enabled,updated_at=CURRENT_TIMESTAMP'
+            );
+            $stmt->execute(['id'=>$id,'interval'=>$interval,'services'=>json_encode(array_values(array_unique($services)),JSON_THROW_ON_ERROR),'enabled'=>$enabled ? 1 : 0]);
+            if ($probeEnabled !== null) {
+                $this->pdo->prepare('UPDATE agent_configs SET website_probe_enabled=:enabled WHERE server_id=:id')
+                    ->execute(['id'=>$id,'enabled'=>$probeEnabled ? 1 : 0]);
+                if (!$probeEnabled) {
+                    (new InventoryService($this->pdo))->detachWebsiteProbeAssignments($id);
+                }
+            }
+            $this->pdo->prepare('UPDATE servers SET service_check_enabled=:enabled WHERE id=:id')
+                ->execute(['id'=>$id,'enabled'=>$enabled ? 1 : 0]);
+            if ($owns) {
+                $this->pdo->commit();
+            }
+        } catch (Throwable $e) {
+            if ($owns && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /** @return array{interval_seconds:int,enabled:bool,website_probe_enabled:bool,monitor_services:list<string>} */
+    public function get(int $id): array
+    {
+        $stmt = $this->pdo->prepare('SELECT interval_seconds,enabled,website_probe_enabled FROM agent_configs WHERE server_id=:id');
+        $stmt->execute(['id'=>$id]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        $row = is_array($row) ? $row : [];
+        return [
+            'interval_seconds'=>(int)($row['interval_seconds'] ?? 60),
+            'enabled'=>in_array($row['enabled'] ?? true,[true,1,'1','t','true'],true),
+            'website_probe_enabled'=>in_array($row['website_probe_enabled'] ?? false,[true,1,'1','t','true'],true),
+            'monitor_services'=>(new ServerRepository($this->pdo))->monitoredServices($id),
+        ];
+    }
+}

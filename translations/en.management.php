@@ -29,4 +29,7 @@ return [
     'management.scope_help' => 'Group permissions and creating servers require all-server access. Deletion is a separate permission.',
     'management.scope.diagnostics:read' => 'Read diagnostics (metrics, processes, services, thresholds)',
     'management.scope.agents:read' => 'Read agent settings and status',
+    'management.scope.agents:configure' => 'Change agent configuration and monitored services',
+    'management.scope.agents:update' => 'Schedule agent self-updates',
+    'management.scope.thresholds:write' => 'Set or remove metric thresholds',
 ];

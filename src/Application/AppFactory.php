@@ -212,7 +212,7 @@ final class AppFactory
             new \App\Repositories\ServerRepository($pdo),
             new \App\Services\ServerStatusService(new \App\Services\ServerPlatformService())
         );
-        $inventory = new \App\Management\InventoryOperations($pdo, new \App\Services\InventoryService($pdo, $translator));
+        $inventory = new \App\Management\InventoryOperations($pdo, new \App\Services\InventoryService($pdo, $translator), new \App\Management\AgentOperations($pdo, static fn (): \App\Services\AgentUpdateService => $container->get(\App\Services\AgentUpdateService::class)));
         $management = new \App\Management\ManagementController($managementTokens, $managementServers, $inventory);
         $mcp = new \App\Management\McpController(
             $managementTokens,
@@ -236,6 +236,14 @@ final class AppFactory
             ['GET', '/servers/{id:[0-9]+}/services', 'get_services'],
             ['GET', '/servers/{id:[0-9]+}/processes', 'get_processes'],
             ['GET', '/servers/{id:[0-9]+}/agent/config', 'get_agent_config'],
+            ['PATCH', '/servers/{id:[0-9]+}/agent/config', 'update_agent_config'],
+            ['GET', '/servers/{id:[0-9]+}/agent/services', 'list_monitored_services'],
+            ['POST', '/servers/{id:[0-9]+}/agent/services', 'add_monitored_service'],
+            ['DELETE', '/servers/{id:[0-9]+}/agent/services', 'remove_monitored_service'],
+            ['PUT', '/servers/{id:[0-9]+}/thresholds', 'set_metric_threshold'],
+            ['DELETE', '/servers/{id:[0-9]+}/thresholds', 'delete_metric_threshold'],
+            ['POST', '/servers/{id:[0-9]+}/agent/update', 'update_agent'],
+            ['GET', '/servers/{id:[0-9]+}/agent/update', 'get_agent_update_status'],
             ['GET', '/servers/{id:[0-9]+}/agent/status', 'get_agent_status'],
             ['GET', '/servers/{id:[0-9]+}/thresholds', 'list_metric_thresholds'],
             ['GET', '/groups', 'list_groups'],
