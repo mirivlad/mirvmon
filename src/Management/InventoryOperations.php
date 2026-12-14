@@ -27,7 +27,18 @@ final class InventoryOperations
             'color' => ['type' => 'string', 'pattern' => '^#[0-9a-fA-F]{6}$']];
         $key = ['request_key' => ['type' => 'string', 'pattern' => '^[A-Za-z0-9_.:-]{1,128}$']];
         $confirmed = ['confirmed' => ['type' => 'boolean', 'const' => true]];
+        $page = ['limit'=>['type'=>'integer','minimum'=>1,'maximum'=>100], 'after_name'=>['type'=>'string','maxLength'=>255]];
+        $read = static fn (string $scope, array $properties, array $required = ['id']): array => [
+            'scope'=>$scope,'global'=>false,'write'=>false,'properties'=>$properties,'required'=>$required];
         return [
+            'list_metric_types' => $read('diagnostics:read', ['id'=>$id,'after'=>['type'=>'integer','minimum'=>0],'limit'=>$page['limit']]),
+            'get_metrics' => $read('diagnostics:read', ['id'=>$id,'metric'=>['type'=>'string','pattern'=>'^[A-Za-z0-9_.:-]{1,100}$'],'period'=>['type'=>'string','pattern'=>'^(1h|6h|24h|7d|30d|90d|1y)$']], ['id','metric']),
+            'get_latest_metrics' => $read('diagnostics:read', ['id'=>$id]+$page),
+            'get_services' => $read('diagnostics:read', ['id'=>$id]+$page),
+            'get_processes' => $read('diagnostics:read', ['id'=>$id,'limit'=>['type'=>'integer','minimum'=>1,'maximum'=>100]]),
+            'get_agent_config' => $read('agents:read', ['id'=>$id]),
+            'get_agent_status' => $read('agents:read', ['id'=>$id]),
+            'list_metric_thresholds' => $read('diagnostics:read', ['id'=>$id]+$page),
             'list_groups' => ['scope'=>'groups:read','global'=>true,'write'=>false,'properties'=>[
                 'after'=>['type'=>'integer','minimum'=>0], 'limit'=>['type'=>'integer','minimum'=>1,'maximum'=>100]],'required'=>[]],
             'get_group' => ['scope'=>'groups:read','global'=>true,'write'=>false,'properties'=>['id'=>$id],'required'=>['id']],
@@ -66,7 +77,7 @@ final class InventoryOperations
                 throw new OperationException(400, 'Invalid field: ' . $field);
             }
         }
-        if (str_ends_with($operation, '_server') && isset($input['id']) && !$principal->allowsServer((int) $input['id'])) {
+        if (!$definition['global'] && isset($input['id']) && !$principal->allowsServer((int) $input['id'])) {
             throw new OperationException(404, 'Resource not found.');
         }
         if (!$definition['write']) {
@@ -129,6 +140,9 @@ final class InventoryOperations
      * @return array<string,mixed> */
     private function read(string $operation, array $input): array
     {
+        if (!in_array($operation, ['get_group','list_groups'], true)) {
+            return (new ServerDiagnostics($this->pdo))->read($operation, (int)$input['id'], $input);
+        }
         if ($operation === 'get_group') {
             return $this->profile('monitoring_groups', (int)$input['id'], false);
         }

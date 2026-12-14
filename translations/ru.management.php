@@ -27,4 +27,6 @@ return [
     'management.scope.groups:write' => 'Создание и изменение групп',
     'management.scope.groups:delete' => 'Удаление групп',
     'management.scope_help' => 'Права на группы и создание серверов требуют доступа ко всем серверам. Удаление — отдельное разрешение.',
+    'management.scope.diagnostics:read' => 'Чтение диагностики (метрики, процессы, службы, пороги)',
+    'management.scope.agents:read' => 'Чтение конфигурации и состояния агентов',
 ];

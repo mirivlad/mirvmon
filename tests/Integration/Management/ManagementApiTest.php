@@ -188,6 +188,31 @@ final class ManagementApiTest extends TestCase
         $mcpPatch = $decode($rpc('tools/call',['name'=>'update_group','arguments'=>['id'=>$groupId,'name'=>'Renamed','request_key'=>'patch-group']]));
         self::assertFalse($mcpPatch['result']['isError'],json_encode($mcpPatch));
         self::assertSame('Renamed',$mcpPatch['result']['structuredContent']['name']);
+        $snapshot = self::$pdo->prepare("INSERT INTO process_snapshots(sample_time,server_id,sample_id,processes)
+            VALUES(CURRENT_TIMESTAMP,:id,'00000000-0000-4000-8000-000000000031',CAST(:processes AS jsonb))");
+        $snapshot->execute(['id'=>$id,'processes'=>json_encode(['top_cpu'=>[['pid'=>42,'name'=>'fixture','command'=>'fixture-private-argument','value'=>12.5]],'top_memory'=>[]],JSON_THROW_ON_ERROR)]);
+        self::$pdo->exec("INSERT INTO service_status(server_id,service_name,status) VALUES (".$id.",'nginx','running')");
+        $processes = $send('GET','/servers/'.$id.'/processes');
+        self::assertSame(200,$processes->getStatusCode(),(string)$processes->getBody());
+        self::assertSame(42,$decode($processes)['top_cpu'][0]['pid']);
+        self::assertStringNotContainsString('fixture-private-argument',(string)$processes->getBody());
+        self::assertArrayNotHasKey('command',$decode($processes)['top_cpu'][0]);
+        self::assertSame(403,$send('GET','/servers/'.$id.'/processes',[],$restricted)->getStatusCode());
+        $diagnostic = $store->issue($owner,'diagnostic',['diagnostics:read','agents:read'],[$id],new DateTimeImmutable('+1 day'))['token'];
+        self::assertSame(404,$send('GET','/servers/'.$other.'/processes',[],$diagnostic)->getStatusCode());
+        self::assertSame('nginx',$decode($send('GET','/servers/'.$id.'/services',[],$diagnostic))['items'][0]['service_name']);
+        self::assertSame(60,$decode($send('GET','/servers/'.$id.'/agent/config',[],$diagnostic))['interval_seconds']);
+        self::assertArrayNotHasKey('token_hash',$decode($send('GET','/servers/'.$id.'/agent/status',[],$diagnostic)));
+        $metricRequest = $factory->createServerRequest('GET','https://monitor.example.test/api/v1/management/servers/'.$id.'/metrics')
+            ->withHeader('Authorization','Bearer '.$diagnostic)->withQueryParams(['metric'=>'cpu_load','period'=>'1h']);
+        $metricResponse = $app->handle($metricRequest);
+        self::assertSame(200,$metricResponse->getStatusCode(),(string)$metricResponse->getBody());
+        self::assertSame('raw',$decode($metricResponse)['source']);
+        self::assertSame(400,$app->handle($metricRequest->withQueryParams(['metric'=>'cpu_load','period'=>'invalid']))->getStatusCode());
+        $mcpProcesses = $decode($rpc('tools/call',['name'=>'get_processes','arguments'=>['id'=>$id]]));
+        self::assertFalse($mcpProcesses['result']['isError'],json_encode($mcpProcesses));
+        self::assertSame(42,$mcpProcesses['result']['structuredContent']['top_cpu'][0]['pid']);
+        self::assertStringNotContainsString('fixture-private-argument',json_encode($mcpProcesses));
         self::assertSame(400,$send('DELETE','/servers/'.$id,['request_key'=>'delete'])->getStatusCode());
         self::assertSame(400,$send('DELETE','/servers/'.$id,['request_key'=>'delete','confirmed'=>false])->getStatusCode());
         $readOnly = $store->issue($owner,'read-only',['servers:read'],null,new DateTimeImmutable('+1 day'))['token'];

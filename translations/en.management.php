@@ -27,4 +27,6 @@ return [
     'management.scope.groups:write' => 'Create and edit groups',
     'management.scope.groups:delete' => 'Delete groups',
     'management.scope_help' => 'Group permissions and creating servers require all-server access. Deletion is a separate permission.',
+    'management.scope.diagnostics:read' => 'Read diagnostics (metrics, processes, services, thresholds)',
+    'management.scope.agents:read' => 'Read agent settings and status',
 ];

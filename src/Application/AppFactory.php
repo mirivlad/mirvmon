@@ -230,6 +230,14 @@ final class AppFactory
         });
 
         foreach ([
+            ['GET', '/servers/{id:[0-9]+}/metric-types', 'list_metric_types'],
+            ['GET', '/servers/{id:[0-9]+}/metrics', 'get_metrics'],
+            ['GET', '/servers/{id:[0-9]+}/latest-metrics', 'get_latest_metrics'],
+            ['GET', '/servers/{id:[0-9]+}/services', 'get_services'],
+            ['GET', '/servers/{id:[0-9]+}/processes', 'get_processes'],
+            ['GET', '/servers/{id:[0-9]+}/agent/config', 'get_agent_config'],
+            ['GET', '/servers/{id:[0-9]+}/agent/status', 'get_agent_status'],
+            ['GET', '/servers/{id:[0-9]+}/thresholds', 'list_metric_thresholds'],
             ['GET', '/groups', 'list_groups'],
             ['GET', '/groups/{id:[0-9]+}', 'get_group'],
             ['POST', '/groups', 'create_group'],

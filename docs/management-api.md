@@ -105,3 +105,25 @@ not move a server to another group. Read and write/delete scopes are separate.
 
 Remaining server configuration operations (agent settings/updates, monitored
 services, thresholds, notification settings) are not part of this increment.
+
+## Server diagnostics
+
+| GET path under /api/v1/management/servers/{id} | MCP tool | Scope |
+| --- | --- | --- |
+| /metric-types | list_metric_types | diagnostics:read |
+| /metrics?metric=cpu_load&period=24h | get_metrics | diagnostics:read |
+| /latest-metrics | get_latest_metrics | diagnostics:read |
+| /services | get_services | diagnostics:read |
+| /processes | get_processes | diagnostics:read |
+| /thresholds | list_metric_thresholds | diagnostics:read |
+| /agent/config | get_agent_config | agents:read |
+| /agent/status | get_agent_status | agents:read |
+
+Metric history accepts a single named metric and one of 1h, 6h, 24h, 7d,
+30d, 90d, 1y, using the existing raw/hourly/daily repository aggregation.
+Metric types are paginated by integer ID (after); latest metrics, services
+and explicit thresholds by name (after_name). Pages are limited to 100.
+Process snapshots return at most 100 records per top list and omit command
+lines. Agent settings are a read-only projection; no credential hashes or
+installer secrets are returned. Server object restrictions apply to all
+diagnostics and agent reads.
