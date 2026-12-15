@@ -51,7 +51,7 @@ final class ManagementApiTest extends TestCase
         $owner = (int) self::$pdo->query("INSERT INTO users (username, password_hash, role) VALUES ('management-test-admin', 'not-used', 'admin') RETURNING id")->fetchColumn();
         $allowed = (int) self::$pdo->query("INSERT INTO servers (name) VALUES ('allowed-server') RETURNING id")->fetchColumn();
         $denied = (int) self::$pdo->query("INSERT INTO servers (name) VALUES ('denied-server') RETURNING id")->fetchColumn();
-        $store = new ManagementTokenStore(self::$pdo);
+        $store = new ManagementTokenStore(self::$pdo, new \App\Security\SecretCipher(str_repeat('k',32)));
         $token = $store->issue($owner, 'test', ['servers:read'], [$allowed], new DateTimeImmutable('+1 day'))['token'];
         $principal = $store->authenticate('Bearer ' . $token);
         self::assertNotNull($principal);
@@ -152,10 +152,88 @@ final class ManagementApiTest extends TestCase
         self::assertTrue($store->revoke($principal->tokenId, $owner));
         self::assertSame(401, $app->handle($request($base))->getStatusCode());
     }
+    public function testPermanentTokensAndExplicitOwnerReveal(): void
+    {
+        $owner=(int)self::$pdo->query("INSERT INTO users(username,password_hash,role) VALUES('reveal-owner','not-used','admin') RETURNING id")->fetchColumn();
+        $other=(int)self::$pdo->query("INSERT INTO users(username,password_hash,role) VALUES('reveal-other','not-used','admin') RETURNING id")->fetchColumn();
+        $cipher=new \App\Security\SecretCipher(str_repeat('k',32));
+        $store=new ManagementTokenStore(self::$pdo,$cipher);
+        $issued=$store->issue($owner,'permanent fixture',['servers:read'],null,null);
+        $id=$issued['id'];
+        $token=$issued['token'];
+        $row=self::$pdo->query('SELECT token_hash,token_encrypted,expires_at FROM management_tokens WHERE id='.$id)->fetch(PDO::FETCH_ASSOC);
+        self::assertNull($row['expires_at']);
+        self::assertSame(hash('sha256',$token),$row['token_hash']);
+        self::assertNotSame($token,$row['token_encrypted']);
+        self::assertSame($token,$cipher->decrypt($row['token_encrypted']));
+        self::assertSame($token,$store->reveal($id,$owner));
+        self::assertNull($store->reveal($id,$other));
+        $principal=$store->authenticate('Bearer '.$token);
+        self::assertNotNull($principal);
+        self::assertTrue($store->consumeRequest($principal));
+        $legacy=$store->issue($owner,'legacy fixture',['servers:read'],null,new DateTimeImmutable('+1 day'));
+        self::$pdo->exec('UPDATE management_tokens SET token_encrypted=NULL WHERE id='.$legacy['id']);
+        self::assertNotNull($store->authenticate('Bearer '.$legacy['token']));
+        self::assertNull($store->reveal($legacy['id'],$owner));
+        $expired=$store->issue($owner,'expired fixture',['servers:read'],null,new DateTimeImmutable('+1 day'));
+        self::$pdo->exec("UPDATE management_tokens SET expires_at=CURRENT_TIMESTAMP-INTERVAL '1 day' WHERE id=".$expired['id']);
+        self::assertNull($store->reveal($expired['id'],$owner));
+        self::assertNull($store->authenticate('Bearer '.$expired['token']));
+
+        $container=Bootstrap::createContainer([
+            'app_env'=>'test','app_debug'=>false,'public_base_url'=>'https://monitor.example.test',
+            'app_key'=>base64_encode(str_repeat('k',32)),'setup_token'=>str_repeat('s',32),
+            'timezone'=>'UTC','trusted_proxies'=>[],'session_name'=>'mirvmon_management_test',
+            'session_secure'=>false,'max_request_bytes'=>4096,
+            'templates_path'=>dirname(__DIR__,3).'/templates','twig_cache'=>false,
+        ],self::$pdo);
+        $twig=$container->get(\Slim\Views\Twig::class);
+        $previous=$_SESSION??[];
+        $_SESSION=['user_id'=>$owner,'username'=>'reveal-owner','role'=>'admin'];
+        $twig->getEnvironment()->addGlobal('session',$_SESSION);
+        $twig->getEnvironment()->addGlobal('csrf',['name_key'=>'csrf_name','value_key'=>'csrf_value','name'=>'fixture','value'=>'fixture']);
+        $controller=new \App\Management\TokenAdminController(self::$pdo,$store,$twig,
+            $container->get(\App\I18n\Translator::class),$container->get(\App\Services\PublicUrlResolver::class));
+        $factory=new ServerRequestFactory();
+        $responseFactory=new \Slim\Psr7\Factory\ResponseFactory();
+        try {
+            $page=$controller->index($factory->createServerRequest('GET','https://monitor.example.test/admin/api-tokens'),$responseFactory->createResponse());
+            $html=(string)$page->getBody();
+            self::assertSame(200,$page->getStatusCode());
+            self::assertSame('no-store',$page->getHeaderLine('Cache-Control'));
+            self::assertStringContainsString('data-bs-target="#management-create-modal"',$html);
+            self::assertStringContainsString('data-bs-target="#management-instructions-modal"',$html);
+            self::assertStringContainsString('min="0" max="365"',$html);
+            self::assertStringContainsString('https://monitor.example.test/mcp',$html);
+            self::assertStringContainsString('YOUR_MIRVMON_TOKEN',$html);
+            self::assertStringContainsString('/admin/api-tokens/'.$id.'/reveal',$html);
+            self::assertStringNotContainsString('/admin/api-tokens/'.$legacy['id'].'/reveal',$html);
+            self::assertStringNotContainsString($token,$html);
+            self::assertStringNotContainsString($row['token_encrypted'],$html);
+            $request=$factory->createServerRequest('POST','https://monitor.example.test/admin/api-tokens/'.$id.'/reveal');
+            $reveal=$controller->reveal($request,$responseFactory->createResponse(),(string)$id);
+            self::assertSame(200,$reveal->getStatusCode());
+            self::assertSame('no-store',$reveal->getHeaderLine('Cache-Control'));
+            self::assertStringContainsString($token,(string)$reveal->getBody());
+            self::assertStringContainsString('id="management-credential-modal"',(string)$reveal->getBody());
+            self::assertSame(1,(int)self::$pdo->query("SELECT count(*) FROM audit_log WHERE action='management_token.reveal' AND object_id='".$id."'")->fetchColumn());
+            $_SESSION['user_id']=$other;
+            $denied=$controller->reveal($request,$responseFactory->createResponse(),(string)$id);
+            self::assertSame(404,$denied->getStatusCode());
+            self::assertStringNotContainsString($token,(string)$denied->getBody());
+        } finally {
+            $_SESSION=$previous;
+        }
+        self::assertTrue($store->revoke($id,$owner));
+        self::assertNull($store->authenticate('Bearer '.$token));
+        self::assertNull($store->reveal($id,$owner));
+        self::assertNull(self::$pdo->query('SELECT token_encrypted FROM management_tokens WHERE id='.$id)->fetchColumn());
+    }
+
     public function testInventoryWritesShareAuthorizationIdempotencyAndAudit(): void
     {
         $owner = (int) self::$pdo->query("INSERT INTO users (username,password_hash,role) VALUES ('inventory-admin','not-used','admin') RETURNING id")->fetchColumn();
-        $store = new ManagementTokenStore(self::$pdo);
+        $store = new ManagementTokenStore(self::$pdo, new \App\Security\SecretCipher(str_repeat('k',32)));
         $token = $store->issue($owner, 'inventory', ManagementTokenStore::SCOPES, null, new DateTimeImmutable('+1 day'))['token'];
         $container = Bootstrap::createContainer([
             'app_env'=>'test','app_debug'=>false,'public_base_url'=>'https://monitor.example.test',

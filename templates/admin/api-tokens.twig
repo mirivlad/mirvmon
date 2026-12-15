@@ -1,70 +1,125 @@
 {% extends 'layout.twig' %}
 {% block content %}
-<h1 class="mb-3"><i class="fa-solid fa-key" aria-hidden="true"></i> {{ t('management.title') }}</h1>
-<p class="text-muted">{{ t('management.help') }}</p>
-{% if invalid %}
-<div class="alert alert-danger" role="alert">{{ t('management.invalid') }}</div>
-{% endif %}
-{% if credential %}
-<div class="alert alert-success">
-    <label class="form-label fw-bold" for="issued-token">{{ t('management.once') }}</label>
-    <input id="issued-token" class="form-control font-monospace" value="{{ credential }}" readonly autocomplete="off" spellcheck="false">
-    <a class="btn btn-outline-secondary mt-2" href="/admin/api-tokens">{{ t('management.hide') }}</a>
-</div>
-{% endif %}
-<section class="card mb-4">
-<div class="card-body">
-<h2 class="h5">{{ t('management.issue') }}</h2>
-<form method="post" action="/admin/api-tokens">
-    {% include 'partials/csrf.twig' %}
-    <div class="row g-3">
-        <div class="col-md-8"><label for="token-name" class="form-label">{{ t('management.name') }}</label><input id="token-name" name="name" class="form-control" maxlength="100" required></div>
-        <div class="col-md-4"><label for="token-days" class="form-label">{{ t('management.days') }}</label><input id="token-days" name="days" type="number" min="1" max="365" value="90" class="form-control" required></div>
-        <div class="col-12">
-            <fieldset><legend class="h6">{{ t('management.scope') }}</legend>
-            {% for scope in scopes %}
-            <div class="form-check"><input class="form-check-input" type="checkbox" name="scopes[]" value="{{ scope }}" id="scope-{{ loop.index }}" {{ scope == 'servers:read' ? 'checked' : '' }}><label class="form-check-label" for="scope-{{ loop.index }}">{{ t('management.scope.' ~ scope) }} <code>{{ scope }}</code></label></div>
-            {% endfor %}
-            <p class="form-text">{{ t('management.scope_help') }}</p>
-            </fieldset>
-        </div>
-        <div class="col-12">
-            <fieldset>
-                <legend class="h6">{{ t('management.access') }}</legend>
-                <div class="form-check"><input class="form-check-input" type="radio" name="access" id="token-selected" value="selected" checked><label class="form-check-label" for="token-selected">{{ t('management.selected') }}</label></div>
-                <label class="form-label" for="token-server-ids">{{ t('management.ids') }}</label>
-                <input class="form-control mb-2" id="token-server-ids" name="server_ids" placeholder="1, 2, 3">
-                <div class="form-check"><input class="form-check-input" type="radio" name="access" id="token-all" value="all"><label class="form-check-label" for="token-all">{{ t('management.all') }}</label></div>
-            </fieldset>
-        </div>
-        <div class="col-12">
-            <fieldset>
-                <legend class="h6">{{ t('management.website_access') }}</legend>
-                <div class="form-check"><input class="form-check-input" type="radio" name="website_access" id="website-selected" value="selected"><label class="form-check-label" for="website-selected">{{ t('management.website_selected') }}</label></div>
-                <label class="form-label" for="token-website-ids">{{ t('management.website_ids') }}</label>
-                <input class="form-control mb-2" id="token-website-ids" name="website_ids" placeholder="1, 2, 3">
-                <div class="form-check"><input class="form-check-input" type="radio" name="website_access" id="website-all" value="all" checked><label class="form-check-label" for="website-all">{{ t('management.website_all') }}</label></div>
-            </fieldset>
-        </div>
+<div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+    <div><h1 class="mb-1"><i class="fa-solid fa-key" aria-hidden="true"></i> {{ t('management.title') }}</h1>
+    <p class="text-muted mb-0">{{ t('management.help') }}</p></div>
+    <div class="d-flex flex-wrap gap-2">
+        <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#management-create-modal"><i class="fa-solid fa-plus" aria-hidden="true"></i> {{ t('management.issue') }}</button>
+        <button type="button" class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#management-instructions-modal"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> {{ t('management.instructions') }}</button>
     </div>
-    <button class="btn btn-primary mt-3" type="submit">{{ t('management.issue') }}</button>
-</form>
 </div>
-</section>
+{% if reveal_unavailable %}
+<div class="alert alert-warning" role="alert">{{ t('management.reveal_unavailable') }}</div>
+{% endif %}
 <div class="card table-responsive">
 <table class="table table-hover align-middle mb-0">
 <thead><tr><th>{{ t('management.name') }}</th><th>{{ t('management.access') }}</th><th>{{ t('management.expires') }}</th><th>{{ t('management.status') }}</th><th></th></tr></thead>
 <tbody>
 {% for token in tokens %}
+{% set expired = token.expires_at is not null and token.expires_at|date('U') <= 'now'|date('U') %}
 <tr>
-<td>{{ token.name }} <small class="text-muted">#{{ token.id }}</small><div class="small text-muted">{{ token.scopes }}</div></td>
+<td>{{ token.name }} <small class="text-muted">#{{ token.id }}</small><div class="small text-muted text-break">{{ token.scopes }}</div></td>
 <td>{{ token.server_ids is null ? t('management.all') : token.server_ids }}<div>{{ t('management.website_access') }}: {{ token.website_ids is null ? t('management.website_all') : token.website_ids }}</div></td>
-<td>{{ token.expires_at|date('d.m.Y H:i') }}</td>
-<td>{{ token.revoked_at ? t('management.revoked') : (token.expires_at|date('U') <= 'now'|date('U') ? t('management.expired') : t('management.active')) }}</td>
-<td>{% if not token.revoked_at %}<form method="post" action="/admin/api-tokens/{{ token.id }}/revoke">{% include 'partials/csrf.twig' %}<button type="submit" class="btn btn-sm btn-outline-danger">{{ t('management.revoke') }}</button></form>{% endif %}</td>
+<td>{{ token.expires_at is null ? t('management.never') : token.expires_at|date('d.m.Y H:i') }}</td>
+<td>{{ token.revoked_at ? t('management.revoked') : (expired ? t('management.expired') : t('management.active')) }}</td>
+<td><div class="d-flex flex-wrap gap-1">
+    {% if not token.revoked_at and not expired %}
+        {% if token.can_reveal %}
+            <form method="post" action="/admin/api-tokens/{{ token.id }}/reveal">{% include 'partials/csrf.twig' %}<button type="submit" class="btn btn-sm btn-outline-primary"><i class="fa-solid fa-eye" aria-hidden="true"></i> {{ t('management.reveal') }}</button></form>
+        {% else %}
+            <span class="small text-muted align-self-center">{{ t('management.legacy') }}</span>
+        {% endif %}
+    {% endif %}
+    {% if not token.revoked_at %}<form method="post" action="/admin/api-tokens/{{ token.id }}/revoke">{% include 'partials/csrf.twig' %}<button type="submit" class="btn btn-sm btn-outline-danger">{{ t('management.revoke') }}</button></form>{% endif %}
+</div></td>
 </tr>
 {% else %}<tr><td colspan="5" class="text-center text-muted">{{ t('management.empty') }}</td></tr>{% endfor %}
 </tbody>
 </table>
 </div>
+
+<div class="modal fade" id="management-create-modal" tabindex="-1" aria-labelledby="management-create-title" aria-hidden="true" {% if invalid %}data-management-auto-open{% endif %}>
+    <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
+        <form class="modal-content" method="post" action="/admin/api-tokens">
+            {% include 'partials/csrf.twig' %}
+            <div class="modal-header"><h2 class="modal-title fs-5" id="management-create-title">{{ t('management.issue') }}</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ t('management.close') }}"></button></div>
+            <div class="modal-body">
+                {% if invalid %}<div class="alert alert-danger" role="alert">{{ t('management.invalid') }}</div>{% endif %}
+                <div class="row g-3">
+                    <div class="col-md-8"><label for="token-name" class="form-label">{{ t('management.name') }}</label><input id="token-name" name="name" class="form-control" maxlength="100" value="{{ form_values.name|default('') }}" required></div>
+                    <div class="col-md-4"><label for="token-days" class="form-label">{{ t('management.days') }}</label><input id="token-days" name="days" type="number" min="0" max="365" value="{{ form_values.days is defined ? form_values.days : 90 }}" class="form-control" required><div class="form-text">{{ t('management.zero_days') }}</div></div>
+                    <div class="col-12">
+                        <fieldset><legend class="h6">{{ t('management.scope') }}</legend>
+                            <div class="form-check mb-2"><input class="form-check-input" type="checkbox" id="management-select-all"><label class="form-check-label fw-semibold" for="management-select-all">{{ t('management.select_all') }}</label></div>
+                            <div class="row g-1">
+                            {% for scope in scopes %}
+                                <div class="col-md-6"><div class="form-check"><input class="form-check-input" type="checkbox" name="scopes[]" value="{{ scope }}" id="scope-{{ loop.index }}" {{ scope in form_values.scopes ? 'checked' : '' }}><label class="form-check-label" for="scope-{{ loop.index }}">{{ t('management.scope.' ~ scope) }} <code class="small">{{ scope }}</code></label></div></div>
+                            {% endfor %}
+                            </div>
+                            <p class="form-text">{{ t('management.scope_help') }}</p>
+                        </fieldset>
+                    </div>
+                    <div class="col-md-6">
+                        <fieldset><legend class="h6">{{ t('management.access') }}</legend>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="access" id="token-all" value="all" {{ form_values.access|default('all') != 'selected' ? 'checked' : '' }}><label class="form-check-label" for="token-all">{{ t('management.all') }}</label></div>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="access" id="token-selected" value="selected" {{ form_values.access|default('all') == 'selected' ? 'checked' : '' }}><label class="form-check-label" for="token-selected">{{ t('management.selected') }}</label></div>
+                            <label class="form-label" for="token-server-ids">{{ t('management.ids') }}</label>
+                            <input class="form-control" id="token-server-ids" name="server_ids" placeholder="1, 2, 3" value="{{ form_values.server_ids|default('') }}">
+                        </fieldset>
+                    </div>
+                    <div class="col-md-6">
+                        <fieldset><legend class="h6">{{ t('management.website_access') }}</legend>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="website_access" id="website-all" value="all" {{ form_values.website_access|default('all') != 'selected' ? 'checked' : '' }}><label class="form-check-label" for="website-all">{{ t('management.website_all') }}</label></div>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="website_access" id="website-selected" value="selected" {{ form_values.website_access|default('all') == 'selected' ? 'checked' : '' }}><label class="form-check-label" for="website-selected">{{ t('management.website_selected') }}</label></div>
+                            <label class="form-label" for="token-website-ids">{{ t('management.website_ids') }}</label>
+                            <input class="form-control" id="token-website-ids" name="website_ids" placeholder="1, 2, 3" value="{{ form_values.website_ids|default('') }}">
+                        </fieldset>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">{{ t('management.close') }}</button><button type="submit" class="btn btn-primary">{{ t('management.issue') }}</button></div>
+        </form>
+    </div>
+</div>
+
+{% if credential %}
+<div class="modal fade" id="management-credential-modal" tabindex="-1" aria-labelledby="management-credential-title" aria-hidden="true" data-management-auto-open>
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header"><h2 class="modal-title fs-5" id="management-credential-title">{{ t('management.reveal') }}</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ t('management.close') }}"></button></div>
+            <div class="modal-body">
+                <label class="form-label fw-bold" for="issued-token">{{ t('management.once') }}</label>
+                <div class="input-group"><input id="issued-token" class="form-control font-monospace" value="{{ credential }}" readonly autocomplete="off" spellcheck="false"><button type="button" class="btn btn-outline-secondary" data-management-copy="issued-token">{{ t('management.copy') }}</button></div>
+                <p class="form-text">{{ t('management.secret_help') }}</p>
+            </div>
+            <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">{{ t('management.hide') }}</button></div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+<div class="modal fade" id="management-instructions-modal" tabindex="-1" aria-labelledby="management-instructions-title" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down">
+        <div class="modal-content">
+            <div class="modal-header"><h2 class="modal-title fs-5" id="management-instructions-title">{{ t('management.instructions') }}</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{{ t('management.close') }}"></button></div>
+            <div class="modal-body">
+                <p>{{ t('management.connect_intro') }}</p>
+                <label class="form-label" for="management-endpoint">MCP URL (Streamable HTTP)</label>
+                <div class="input-group mb-3"><input id="management-endpoint" class="form-control font-monospace" value="{{ mcp_endpoint }}" readonly><button type="button" class="btn btn-outline-secondary" data-management-copy="management-endpoint">{{ t('management.copy') }}</button></div>
+                <h3 class="h6">LM Studio</h3>
+                <p>{{ t('management.lm_help') }}</p>
+                <textarea class="form-control font-monospace mb-2" id="management-lm-example" rows="10" readonly spellcheck="false">{{ mcp_example }}</textarea>
+                <button type="button" class="btn btn-sm btn-outline-secondary mb-3" data-management-copy="management-lm-example">{{ t('management.copy') }}</button>
+                <p class="small text-break">LM Studio — MCP: <code>https://lmstudio.ai/docs/app/mcp</code></p>
+                <hr>
+                <h3 class="h6">ChatGPT (Web)</h3>
+                <p>{{ t('management.chatgpt_help') }}</p>
+                <p class="small text-muted">{{ t('management.chatgpt_auth') }}</p>
+                <p class="small text-break">{{ t('management.chatgpt_docs') }}: <code>https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt</code></p>
+            </div>
+            <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">{{ t('management.close') }}</button></div>
+        </div>
+    </div>
+</div>
+<script src="/js/management-tokens.js?v={{ app_version|url_encode }}" defer></script>
 {% endblock %}
