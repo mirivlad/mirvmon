@@ -17,10 +17,10 @@ final class IncidentRepository
      * already have an offline alert. Availability is operational truth; alert
      * creation remains controlled by notification preferences.
      *
-     * @param array{source_type?: string, server_id?: int, website_id?: int, endpoint_id?: int, group_id?: int, kind?: string, severity?: string, from?: string, to?: string} $filters
+     * @param array{source_type?: string, server_id?: int, website_id?: int, endpoint_id?: int, group_id?: int, kind?: string, severity?: string, from?: string, to?: string, allowed_servers?: list<int>, allowed_websites?: list<int>} $filters
      * @return list<array<string, mixed>>
      */
-    public function active(array $filters = []): array
+    public function active(array $filters = [], ?int $limit = null, int $offset = 0): array
     {
         [$conditions, $parameters] = $this->eventFilters($filters, 'issues');
         $where = $conditions === [] ? '' : 'WHERE ' . implode(' AND ', $conditions);
@@ -130,10 +130,13 @@ final class IncidentRepository
                 CASE issues.kind WHEN 'offline' THEN 0 WHEN 'service' THEN 1 ELSE 2 END,
                 issues.created_at ASC,
                 issues.server_id ASC,
-                issues.id ASC NULLS LAST
+                issues.id ASC NULLS LAST, issues.source_type ASC, issues.website_id ASC
             SQL,
             $where
         );
+        if ($limit !== null) {
+            $sql .= ' LIMIT '.max(1,min(100,$limit)).' OFFSET '.max(0,$offset);
+        }
         $statement = $this->pdo->prepare($sql);
         $statement->execute($parameters);
 
@@ -145,10 +148,10 @@ final class IncidentRepository
      * availability transition log. Offline alert rows are intentionally omitted
      * here so a single outage is not shown twice.
      *
-     * @param array{source_type?: string, server_id?: int, website_id?: int, endpoint_id?: int, group_id?: int, kind?: string, severity?: string, from?: string, to?: string} $filters
+     * @param array{source_type?: string, server_id?: int, website_id?: int, endpoint_id?: int, group_id?: int, kind?: string, severity?: string, from?: string, to?: string, allowed_servers?: list<int>, allowed_websites?: list<int>} $filters
      * @return list<array<string, mixed>>
      */
-    public function history(array $filters = []): array
+    public function history(array $filters = [], ?int $limit = null, int $offset = 0): array
     {
         [$conditions, $parameters] = $this->eventFilters($filters, 'events');
         $where = $conditions === [] ? '' : 'WHERE ' . implode(' AND ', $conditions);
@@ -268,11 +271,11 @@ final class IncidentRepository
             SELECT *
             FROM events
             %s
-            ORDER BY events.resolved_at DESC, events.created_at DESC, events.source_id DESC
-            LIMIT 1000
+            ORDER BY events.resolved_at DESC, events.created_at DESC, events.source_id DESC, events.source ASC
             SQL,
             $where
         );
+        $sql .= $limit === null ? ' LIMIT 1000' : ' LIMIT '.max(1,min(100,$limit)).' OFFSET '.max(0,$offset);
         $statement = $this->pdo->prepare($sql);
         $statement->execute($parameters);
 
@@ -409,13 +412,20 @@ final class IncidentRepository
     }
 
     /**
-     * @param array{source_type?: string, server_id?: int, website_id?: int, endpoint_id?: int, group_id?: int, kind?: string, severity?: string, from?: string, to?: string} $filters
+     * @param array{source_type?: string, server_id?: int, website_id?: int, endpoint_id?: int, group_id?: int, kind?: string, severity?: string, from?: string, to?: string, allowed_servers?: list<int>, allowed_websites?: list<int>} $filters
      * @return array{0: list<string>, 1: array<string, int|string>}
      */
     private function eventFilters(array $filters, string $alias): array
     {
         $conditions = [];
         $parameters = [];
+        foreach (['allowed_servers'=>'server_id','allowed_websites'=>'website_id'] as $key=>$column) {
+            if (isset($filters[$key])) {
+                $conditions[] = '(' . $alias . '.' . $column . ' IS NULL OR ' . $alias . '.' . $column
+                    . ' IN (SELECT CAST(value AS bigint) FROM jsonb_array_elements_text(CAST(:'.$key.' AS jsonb))))';
+                $parameters[$key] = json_encode($filters[$key],JSON_THROW_ON_ERROR);
+            }
+        }
         if (isset($filters['source_type'])) {
             $conditions[] = $alias . '.source_type = :source_type';
             $parameters['source_type'] = $filters['source_type'];

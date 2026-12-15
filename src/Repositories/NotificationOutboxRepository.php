@@ -44,7 +44,8 @@ final class NotificationOutboxRepository
     public function enqueueSystemConfigured(
         string $eventType,
         array $payload,
-        string $deduplicationKey
+        string $deduplicationKey,
+        ?string $onlyChannel = null
     ): int {
         $settings = $this->pdo->query(
             'SELECT
@@ -61,6 +62,12 @@ final class NotificationOutboxRepository
         }
 
         $deliveries = $this->deliveries($settings, null, null);
+        if ($onlyChannel !== null) {
+            if (!in_array($onlyChannel, ['email','telegram','chimeport'], true)) {
+                throw new InvalidArgumentException('Invalid notification channel.');
+            }
+            $deliveries = array_values(array_filter($deliveries, static fn(array $delivery): bool => $delivery[0] === $onlyChannel));
+        }
         if ($deliveries === []) {
             return 0;
         }

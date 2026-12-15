@@ -144,7 +144,7 @@ final class WebsiteRepository
             $site = $this->normalizeSite(array_replace($currentSite, $site));
 
             $currentStatement = $this->pdo->prepare(
-                'SELECT id, auth_type, auth_encrypted, headers_encrypted
+                'SELECT id, url, credential_redirect_hosts, auth_type, auth_encrypted, headers_encrypted
                  FROM website_endpoints
                  WHERE website_id = :website_id
                  ORDER BY id
@@ -656,7 +656,8 @@ final class WebsiteRepository
                         ) * 3
                     ) AS freshness_seconds,
                     (
-                        primary_endpoint.auth_type = 'none'
+                        primary_endpoint.url ~ '^https?://'
+                        AND primary_endpoint.auth_type = 'none'
                         AND primary_endpoint.auth_encrypted IS NULL
                         AND primary_endpoint.headers_encrypted IS NULL
                         AND primary_endpoint.allow_self_signed = FALSE
@@ -858,6 +859,15 @@ final class WebsiteRepository
         ];
     }
 
+    /** @param array{agent_ids:mixed,quorum:mixed} $config */
+    public function updateProbeConfig(int $websiteId, array $config): void
+    {
+        $this->transaction(function () use ($websiteId,$config): void {
+            $this->lockWebsite($websiteId);
+            $this->saveProbeConfig($websiteId,$this->normalizeProbeConfig($config));
+        });
+    }
+
     /** @param array{agent_ids:list<int>,quorum:int} $config */
     private function saveProbeConfig(int $websiteId, array $config): void
     {
@@ -1005,6 +1015,7 @@ final class WebsiteRepository
         ));
         $endpointId = (int) $statement->fetchColumn();
         $this->replaceContentChecks($endpointId, $endpoint->contentChecks);
+        $this->syncNetworkTls($endpointId,$endpoint);
         $this->pdo->prepare(
             'INSERT INTO website_endpoint_state (endpoint_id, website_id)
              VALUES (:endpoint_id, :website_id)'
@@ -1020,6 +1031,7 @@ final class WebsiteRepository
         bool $primary,
         array $current,
     ): void {
+        $this->assertCredentialDestination($endpoint, $current);
         $auth = $this->encryptedAuth($endpoint, $current);
         $headers = $this->encryptedHeaders($endpoint, $current);
         $statement = $this->pdo->prepare(
@@ -1051,6 +1063,113 @@ final class WebsiteRepository
         $parameters['id'] = $endpoint->id;
         $statement->execute($parameters);
         $this->replaceContentChecks((int) $endpoint->id, $endpoint->contentChecks);
+        if ($current['url'] !== $endpoint->url && (\App\Domain\Websites\NetworkEndpoint::fromUrl((string)$current['url']) !== null
+            || \App\Domain\Websites\NetworkEndpoint::fromUrl($endpoint->url) !== null)) {
+            (new WebsiteTlsRepository($this->pdo))->syncTargets((int)$endpoint->id,[]);
+        }
+        $this->syncNetworkTls((int)$endpoint->id,$endpoint);
+    }
+
+    private function syncNetworkTls(int $id,WebsiteEndpointDefinition $endpoint): void
+    {
+        $network=\App\Domain\Websites\NetworkEndpoint::fromUrl($endpoint->url);
+        if ($network === null) {
+            return;
+        }
+        $targets=$network->protocol!=='tcp' && $endpoint->tlsExpiryEnabled
+            ? [['hostname'=>$network->host,'port'=>$network->port,'configured'=>true]] : [];
+        (new WebsiteTlsRepository($this->pdo))->syncTargets($id,$targets);
+    }
+
+    /** @param array<string,mixed> $current */
+    private function assertCredentialDestination(WebsiteEndpointDefinition $endpoint, array $current): void
+    {
+        $oldRedirects = $this->jsonStringList($current['credential_redirect_hosts'] ?? null);
+        $changed = $endpoint->url !== $current['url']
+            || array_diff($endpoint->credentialRedirectHosts, $oldRedirects) !== [];
+        if (!$changed) {
+            return;
+        }
+        if (($current['auth_encrypted'] !== null && $endpoint->authType !== 'none' && $endpoint->authSecret === null)
+            || ($current['headers_encrypted'] !== null && !$endpoint->headersSpecified)) {
+            throw new InvalidArgumentException('Clear or re-enter saved credentials before changing the destination.');
+        }
+    }
+
+    /** @return array<string,mixed> */
+    private function lockEndpoint(int $websiteId, int $endpointId): array
+    {
+        $stmt = $this->pdo->prepare('SELECT id,url,credential_redirect_hosts,auth_type,auth_encrypted,headers_encrypted,is_primary
+            FROM website_endpoints WHERE website_id=:website AND id=:id FOR UPDATE');
+        $stmt->execute(['website'=>$websiteId,'id'=>$endpointId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            throw new InvalidArgumentException('Website endpoint not found.');
+        }
+        return $row;
+    }
+
+    private function lockWebsite(int $websiteId): void
+    {
+        $stmt = $this->pdo->prepare('SELECT id FROM websites WHERE id=:id FOR UPDATE');
+        $stmt->execute(['id'=>$websiteId]);
+        if ($stmt->fetchColumn() === false) {
+            throw new InvalidArgumentException('Website does not exist.');
+        }
+    }
+
+    public function addEndpoint(int $websiteId, WebsiteEndpointDefinition $endpoint): int
+    {
+        return $this->transaction(function () use ($websiteId,$endpoint): int {
+            $this->lockWebsite($websiteId);
+            $stmt = $this->pdo->prepare('SELECT count(*) FROM website_endpoints WHERE website_id=:id');
+            $stmt->execute(['id'=>$websiteId]);
+            if ((int)$stmt->fetchColumn() >= 20 || $endpoint->id !== null) {
+                throw new InvalidArgumentException('A website can have at most 20 endpoints.');
+            }
+            $id = $this->insertEndpoint($websiteId,$endpoint,false);
+            if ($endpoint->isPrimary) {
+                $this->selectPrimary($websiteId,$id);
+            }
+            return $id;
+        });
+    }
+
+    public function changeEndpoint(int $websiteId, WebsiteEndpointDefinition $endpoint): void
+    {
+        $this->transaction(function () use ($websiteId,$endpoint): void {
+            $this->lockWebsite($websiteId);
+            $id = $endpoint->id ?? 0;
+            $current = $this->lockEndpoint($websiteId,$id);
+            $primary = $this->databaseBool($current['is_primary']);
+            $this->updateEndpoint($websiteId,$endpoint,$primary,$current);
+            if ($endpoint->isPrimary && !$primary) {
+                $this->selectPrimary($websiteId,$id);
+            }
+        });
+    }
+
+    public function removeEndpoint(int $websiteId, int $endpointId): void
+    {
+        $this->transaction(function () use ($websiteId,$endpointId): void {
+            $this->lockWebsite($websiteId);
+            $current = $this->lockEndpoint($websiteId,$endpointId);
+            if ($this->databaseBool($current['is_primary'])) {
+                throw new InvalidArgumentException('Select another primary endpoint before deleting this endpoint.');
+            }
+            $this->pdo->prepare('DELETE FROM website_endpoints WHERE id=:id AND website_id=:website')
+                ->execute(['id'=>$endpointId,'website'=>$websiteId]);
+        });
+    }
+
+    private function selectPrimary(int $websiteId,int $endpointId): void
+    {
+        $this->pdo->prepare('UPDATE website_endpoints SET is_primary=FALSE WHERE website_id=:id AND is_primary=TRUE')
+            ->execute(['id'=>$websiteId]);
+        $this->pdo->prepare('UPDATE website_endpoints SET is_primary=TRUE WHERE id=:id AND website_id=:website')
+            ->execute(['id'=>$endpointId,'website'=>$websiteId]);
+        $this->pdo->prepare('UPDATE website_state SET primary_endpoint_id=:endpoint WHERE website_id=:id')
+            ->execute(['endpoint'=>$endpointId,'id'=>$websiteId]);
     }
 
     /**

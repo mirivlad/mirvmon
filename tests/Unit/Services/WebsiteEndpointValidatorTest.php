@@ -26,6 +26,11 @@ final class WebsiteEndpointValidatorTest extends TestCase
     public static function invalidEndpoints(): iterable
     {
         yield 'url credentials' => [['url' => 'https://user:pass@example.com/']];
+        yield 'network without port' => [['url'=>'tcp://localhost']];
+        yield 'network path' => [['url'=>'tls://localhost:443/path']];
+        yield 'network query' => [['url'=>'tcp://localhost:1234?query=1']];
+        yield 'network certificate without TLS' => [['url'=>'tcp://localhost:1234','tls_expiry_enabled'=>true]];
+        yield 'network HTTP assertions' => [['url'=>'tls://localhost:443','content_checks'=>[['kind'=>'page_text','needle'=>'OK']]]];
         yield 'unsupported scheme' => [['url' => 'file:///etc/passwd']];
         yield 'url fragment' => [['url' => 'https://example.com/#section']];
         yield 'side-effect method' => [['method' => 'POST']];
@@ -77,6 +82,18 @@ final class WebsiteEndpointValidatorTest extends TestCase
         self::assertSame('https://10.0.0.8/health?verbose=1', $definition->url);
         self::assertSame(60, $definition->intervalSeconds);
         self::assertFalse($definition->statusCheckEnabled);
+    }
+
+    public function testNetworkEndpointsCanonicalizeAndDisableHttpOnlyChecks(): void
+    {
+        $validator = new WebsiteEndpointValidator();
+        foreach (['tcp://10.0.0.8:1234','tls://[::1]:8443','smtp+starttls://mail.internal:587',
+            'imap+starttls://mail.internal:143','pop3+starttls://mail.internal:110','xmpp+starttls://chat.internal:5222'] as $url) {
+            $endpoint = $validator->validate(['name'=>'Service','url'=>$url,'status_check_enabled'=>true,'follow_redirects'=>true]);
+            self::assertSame($url,$endpoint->url);
+            self::assertFalse($endpoint->statusCheckEnabled);
+            self::assertFalse($endpoint->followRedirects);
+        }
     }
 
     public function testCanonicalizesDefaultsAuthHeadersAndRedirectOrigins(): void

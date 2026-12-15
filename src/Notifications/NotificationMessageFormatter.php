@@ -91,6 +91,13 @@ final class NotificationMessageFormatter
             ];
         }
 
+        if ($eventType === 'management_message') {
+            return [
+                'subject' => 'MirvMon: ' . (string) ($payload['title'] ?? ''),
+                'body' => (string) ($payload['message'] ?? '') . "\n\n" . 'API/MCP: ' . $this->text($payload['sender'] ?? '') . "\n" . $time,
+            ];
+        }
+
         if ($eventType === 'test') {
             return [
                 'subject' => '✅ Тестовое уведомление MirvMon',

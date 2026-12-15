@@ -102,4 +102,40 @@ final class WebsiteCheckWorkerTest extends TestCase
         self::assertSame(1, (int) self::$pdo?->query("SELECT count(*) FROM website_check_samples WHERE website_id = {$this->websiteId}")->fetchColumn());
         self::assertSame(0, (int) self::$pdo?->query("SELECT count(*) FROM website_check_jobs WHERE website_id = {$this->websiteId}")->fetchColumn());
     }
+    public function testWorkerSchedulesAndPersistsNetworkAvailabilityAndTls(): void
+    {
+        $fixtures = new \Tests\Support\WebsiteTlsFixture();
+        $port = $fixtures->start(dirname(__DIR__,2).'/Fixtures/Websites/certs/valid-self-signed.pem','xmpp_starttls');
+        try {
+            // Keep this test entirely local even when other fixture sites exist.
+            self::$pdo->exec("UPDATE website_tls_targets SET next_check_at=CURRENT_TIMESTAMP+INTERVAL '1 day'");
+            self::$pdo->exec("UPDATE websites SET domain_next_check_at=CURRENT_TIMESTAMP+INTERVAL '1 day' WHERE domain_check_enabled");
+            $repository = new \App\Repositories\WebsiteRepository(self::$pdo,new \App\Security\SecretCipher(str_repeat('w',32)));
+            $definition = (new \App\Services\WebsiteEndpointValidator())->validate([
+                'id'=>$this->endpointId,'name'=>'XMPP fixture','url'=>'xmpp+starttls://localhost:'.$port,
+                'timeout_seconds'=>5,'tls_expiry_enabled'=>true,'allow_self_signed'=>true,'is_primary'=>true,
+            ]);
+            $repository->changeEndpoint($this->websiteId,$definition);
+            $service = new WebsiteIncidentService(self::$pdo,new WebsiteStateEvaluator(),
+                new WebsiteMetricsRepository(self::$pdo),new NotificationOutboxRepository(self::$pdo));
+            $worker = new WebsiteCheckWorker(new WebsiteCheckQueueRepository(self::$pdo),
+                new \App\Services\CentralWebsiteProbeExecutor(self::$pdo,$repository,new \App\Services\WebsiteHttpChecker(),
+                    new \App\Services\TlsCertificateInspector(),new \App\Services\DomainRegistrationChecker()),
+                $service,new WebsiteTlsRepository(self::$pdo),new DomainRegistrationRepository(self::$pdo),'network-worker-test',10);
+            self::assertSame(2,$worker->runOnce(new DateTimeImmutable('+1 second')));
+            $sample=self::$pdo->query("SELECT transport_available,status_code,total_ms FROM website_check_samples WHERE endpoint_id=".$this->endpointId)->fetch(PDO::FETCH_ASSOC);
+            self::assertTrue($sample['transport_available']);
+            self::assertNull($sample['status_code']);
+            self::assertGreaterThan(0,(float)$sample['total_ms']);
+            $tls=self::$pdo->query("SELECT s.status,s.not_after,s.fingerprint_sha256 FROM website_tls_state s JOIN website_tls_targets t ON t.id=s.tls_target_id WHERE t.endpoint_id=".$this->endpointId)->fetch(PDO::FETCH_ASSOC);
+            self::assertSame('healthy',$tls['status']);
+            self::assertNotNull($tls['not_after']);
+            self::assertSame(64,strlen($tls['fingerprint_sha256']));
+            self::assertSame(0,(int)self::$pdo->query("SELECT count(*) FROM website_check_jobs WHERE website_id=".$this->websiteId)->fetchColumn());
+        } finally {
+            $fixtures->stop();
+            self::$pdo->exec("DELETE FROM websites WHERE id=".$this->websiteId);
+        }
+    }
+
 }

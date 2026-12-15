@@ -18,8 +18,11 @@ final class TlsCertificateInspector
         int $port,
         bool $allowSelfSigned,
         DateTimeImmutable $now,
+        string $protocol = 'tls',
+        int $timeoutSeconds = 10,
     ): TlsInspectionResult {
-        if ($endpointId <= 0 || $hostname === '' || $port < 1 || $port > 65535) {
+        $hostname = str_starts_with($hostname,'[') && str_ends_with($hostname,']') ? substr($hostname,1,-1) : $hostname;
+        if ($endpointId <= 0 || $hostname === '' || $port < 1 || $port > 65535 || $protocol === 'tcp') {
             return $this->failure($targetId, $endpointId, $hostname, $port, $now, 'invalid_target');
         }
 
@@ -32,28 +35,12 @@ final class TlsCertificateInspector
                 'SNI_enabled' => true,
                 'SNI_server_name' => $hostname,
             ]]);
-            set_error_handler(static fn (): bool => true);
             try {
-                $socket = stream_socket_client(
-                    'tls://' . $this->socketHostname($hostname) . ':' . $port,
-                    $errorCode,
-                    $errorMessage,
-                    10.0,
-                    STREAM_CLIENT_CONNECT,
-                    $context,
-                );
-            } finally {
-                restore_error_handler();
-            }
-            if (!is_resource($socket)) {
-                return $this->failure(
-                    $targetId,
-                    $endpointId,
-                    $hostname,
-                    $port,
-                    $now,
-                    $allowSelfSigned ? 'handshake_failed' : 'untrusted_chain',
-                );
+                $socket = (new NetworkProbeTransport())->connect($hostname,$port,$protocol,$timeoutSeconds,$context);
+            } catch (NetworkProbeException $exception) {
+                $kind = $exception->getMessage();
+                return $this->failure($targetId,$endpointId,$hostname,$port,$now,
+                    $kind === 'handshake_failed' && !$allowSelfSigned ? 'untrusted_chain' : $kind);
             }
             fclose($socket);
 
@@ -82,7 +69,7 @@ final class TlsCertificateInspector
             if ($now >= $notAfter) {
                 return $this->result($targetId, $endpointId, $hostname, $port, $now, false, 'certificate_expired', $subject, $issuer, $sans, $fingerprint, $notBefore, $notAfter);
             }
-            if ($allowSelfSigned && !$this->hostnameMatches($hostname, $sans, $parsed['subject']['CN'] ?? null)) {
+            if ($allowSelfSigned && !$this->hostnameMatches($hostname, $sans, $parsed['subject']['CN'] ?? null, $parsed['extensions']['subjectAltName'] ?? null)) {
                 return $this->result($targetId, $endpointId, $hostname, $port, $now, false, 'hostname_mismatch', $subject, $issuer, $sans, $fingerprint, $notBefore, $notAfter);
             }
 
@@ -90,11 +77,6 @@ final class TlsCertificateInspector
         } catch (Throwable) {
             return $this->failure($targetId, $endpointId, $hostname, $port, $now, 'internal');
         }
-    }
-
-    private function socketHostname(string $hostname): string
-    {
-        return str_contains($hostname, ':') ? '[' . $hostname . ']' : $hostname;
     }
 
     /** @param array<string, mixed>|null $name */
@@ -117,7 +99,7 @@ final class TlsCertificateInspector
         if (!is_string($subjectAltName) || $subjectAltName === '') {
             return [];
         }
-        preg_match_all('/(?:^|,)\\s*DNS:([^,]+)/i', $subjectAltName, $matches);
+        preg_match_all('/(?:^|,)\\s*(?:DNS:|IP Address:)([^,]+)/i', $subjectAltName, $matches);
 
         return array_values(array_map(
             static fn (string $name): string => strtolower(rtrim(trim($name), '.')),
@@ -126,8 +108,18 @@ final class TlsCertificateInspector
     }
 
     /** @param list<string> $sans */
-    private function hostnameMatches(string $hostname, array $sans, mixed $commonName): bool
+    private function hostnameMatches(string $hostname, array $sans, mixed $commonName, mixed $rawSans): bool
     {
+        if (filter_var($hostname,FILTER_VALIDATE_IP)!==false) {
+            preg_match_all('/(?:^|,)\\s*IP Address:([^,]+)/i',is_string($rawSans)?$rawSans:'',$ips);
+            foreach ($ips[1] as $name) {
+                $name=trim($name);
+                if (filter_var($name,FILTER_VALIDATE_IP)!==false && inet_pton($name)===inet_pton($hostname)) {
+                    return true;
+                }
+            }
+            return false;
+        }
         $names = $sans === [] && is_string($commonName) ? [$commonName] : $sans;
         $hostname = strtolower(rtrim($hostname, '.'));
         foreach ($names as $name) {

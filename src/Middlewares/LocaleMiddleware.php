@@ -31,7 +31,7 @@ final class LocaleMiddleware
 
     private function isUiRequest(string $path): bool
     {
-        return !str_starts_with($path, '/api/')
+        return $path !== '/mcp' && !str_starts_with($path, '/api/')
             && !str_starts_with($path, '/agent/binaries/')
             && $path !== '/agent/install.sh'
             && $path !== '/agent/install.exe'

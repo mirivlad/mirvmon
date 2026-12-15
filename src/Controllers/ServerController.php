@@ -167,25 +167,7 @@ final class ServerController
 
         $ownsTransaction = $this->beginTransaction('server_store');
         try {
-            $statement = $this->pdo->prepare(
-                'INSERT INTO servers (
-                    name, address, group_id, description,
-                    offline_timeout_seconds, notify_on_offline
-                 ) VALUES (
-                    :name, :address, :group_id, :description,
-                    :offline_timeout_seconds, TRUE
-                 ) RETURNING id'
-            );
-            $statement->execute([
-                'name' => $name,
-                'address' => $this->optionalString($body['address'] ?? null, 255),
-                'group_id' => $this->optionalId($body['group_id'] ?? null),
-                'description' => $this->optionalString($body['description'] ?? null),
-                'offline_timeout_seconds' => $this->defaultOfflineTimeout(),
-            ]);
-            $serverId = (int) $statement->fetchColumn();
-            $config = $this->pdo->prepare('INSERT INTO agent_configs (server_id) VALUES (:server_id)');
-            $config->execute(['server_id' => $serverId]);
+            $serverId = (new \App\Services\InventoryService($this->pdo, $this->translator))->createServer($body);
             $installerTokens = $this->installerTokens($serverId);
             $this->commitTransaction($ownsTransaction, 'server_store');
 
@@ -269,10 +251,6 @@ final class ServerController
 
         $statement = $this->pdo->prepare(
             'UPDATE servers SET
-                name = :name,
-                address = :address,
-                group_id = :group_id,
-                description = :description,
                 offline_timeout_seconds = :offline_timeout_seconds,
                 notify_on_offline = :notify_on_offline,
                 notification_telegram_chat_id = :notification_telegram_chat_id,
@@ -287,30 +265,36 @@ final class ServerController
             $_SESSION['flash_type'] = 'danger';
             return $this->redirect($response, '/servers/' . $serverId . '/edit');
         }
-        $statement->execute([
-            'server_id' => $serverId,
-            'name' => $name,
-            'address' => $this->optionalString($body['address'] ?? null, 255),
-            'group_id' => $this->optionalId($body['group_id'] ?? null),
-            'description' => $this->optionalString($body['description'] ?? null),
-            'offline_timeout_seconds' => $timeout,
-            'notify_on_offline' => isset($body['notify_on_offline']) ? 1 : 0,
-            'notification_telegram_chat_id' => $this->optionalString($body['notification_telegram_chat_id'] ?? null, 100),
-            'notification_emails' => json_encode($recipientEmails, JSON_THROW_ON_ERROR),
-            'display_metrics' => json_encode($displayMetrics, JSON_THROW_ON_ERROR),
-        ]);
-        $probe = $this->pdo->prepare(
-            'UPDATE agent_configs
-             SET website_probe_enabled = :enabled
-             WHERE server_id = :server_id'
-        );
-        $probeEnabled = isset($body['website_probe_enabled']);
-        $probe->execute([
-            'server_id' => $serverId,
-            'enabled' => $probeEnabled ? 1 : 0,
-        ]);
-        if (!$probeEnabled) {
-            $this->detachWebsiteProbeAssignments($serverId);
+        $ownsTransaction = $this->beginTransaction('server_update');
+        try {
+            if (!(new \App\Services\InventoryService($this->pdo, $this->translator))->updateServerProfile($serverId, $body)) {
+                throw new InvalidArgumentException('Server not found.');
+            }
+            $statement->execute([
+                'server_id' => $serverId,
+                'offline_timeout_seconds' => $timeout,
+                'notify_on_offline' => isset($body['notify_on_offline']) ? 1 : 0,
+                'notification_telegram_chat_id' => $this->optionalString($body['notification_telegram_chat_id'] ?? null, 100),
+                'notification_emails' => json_encode($recipientEmails, JSON_THROW_ON_ERROR),
+                'display_metrics' => json_encode($displayMetrics, JSON_THROW_ON_ERROR),
+            ]);
+            $probe = $this->pdo->prepare(
+                'UPDATE agent_configs
+                 SET website_probe_enabled = :enabled
+                 WHERE server_id = :server_id'
+            );
+            $probeEnabled = isset($body['website_probe_enabled']);
+            $probe->execute([
+                'server_id' => $serverId,
+                'enabled' => $probeEnabled ? 1 : 0,
+            ]);
+            if (!$probeEnabled) {
+                $this->detachWebsiteProbeAssignments($serverId);
+            }
+            $this->commitTransaction($ownsTransaction, 'server_update');
+        } catch (Throwable) {
+            $this->rollbackTransaction($ownsTransaction, 'server_update');
+            return $this->redirect($response, '/servers/' . $serverId . '/edit');
         }
         $_SESSION['flash_message'] = $this->translator->trans('server18.settings.saved');
         $_SESSION['flash_type'] = 'success';
@@ -323,9 +307,14 @@ final class ServerController
     {
         $serverId = $this->serverId($args);
         if ($serverId !== null) {
-            $this->detachWebsiteProbeAssignments($serverId);
-            $statement = $this->pdo->prepare('DELETE FROM servers WHERE id = :server_id');
-            $statement->execute(['server_id' => $serverId]);
+            $ownsTransaction = $this->beginTransaction('server_delete');
+            try {
+                (new \App\Services\InventoryService($this->pdo, $this->translator))->deleteServer($serverId);
+                $this->commitTransaction($ownsTransaction, 'server_delete');
+            } catch (Throwable $exception) {
+                $this->rollbackTransaction($ownsTransaction, 'server_delete');
+                throw $exception;
+            }
         }
         return $this->redirect($response, '/servers');
     }
@@ -407,74 +396,17 @@ final class ServerController
             return $this->jsonResponse($response, ['error' => 'invalid_enabled'], 422);
         }
 
-        $statement = $this->pdo->prepare(
-            "SELECT
-                jsonb_exists(COALESCE(servers.agent_capabilities, '[]'::jsonb), 'website_probe_v1') AS capable,
-                COALESCE(agent_configs.website_probe_enabled, FALSE) AS enabled
-             FROM servers
-             LEFT JOIN agent_configs ON agent_configs.server_id = servers.id
-             WHERE servers.id = :server_id"
-        );
-        $statement->execute(['server_id' => $serverId]);
-        $server = $statement->fetch();
-        if (!is_array($server)) {
-            return $this->jsonResponse($response, ['error' => 'not_found'], 404);
+        try {
+            return $this->jsonResponse($response,(new \App\Services\AgentSettingsService($this->pdo))->toggleWebsiteProbe($serverId,$enabled));
+        } catch (InvalidArgumentException $e) {
+            return $this->jsonResponse($response,['error'=>$e->getMessage()],$e->getMessage()==='not_found' ? 404 : 409);
         }
-        if ($enabled && !$this->databaseBool($server['capable'] ?? false)) {
-            return $this->jsonResponse($response, ['error' => 'probe_not_supported'], 409);
-        }
-
-        $update = $this->pdo->prepare(
-            'UPDATE agent_configs
-             SET website_probe_enabled = :enabled,
-                 updated_at = CURRENT_TIMESTAMP
-             WHERE server_id = :server_id'
-        );
-        $update->execute([
-            'server_id' => $serverId,
-            'enabled' => $enabled ? 1 : 0,
-        ]);
-        if ($update->rowCount() === 0) {
-            return $this->jsonResponse($response, ['error' => 'agent_not_configured'], 409);
-        }
-
-        $removedAssignments = 0;
-        if (!$enabled) {
-            $count = $this->pdo->prepare(
-                'SELECT count(*) FROM website_probe_agents WHERE server_id = :server_id'
-            );
-            $count->execute(['server_id' => $serverId]);
-            $removedAssignments = (int) $count->fetchColumn();
-            $this->detachWebsiteProbeAssignments($serverId);
-        }
-
-        return $this->jsonResponse($response, [
-            'enabled' => $enabled,
-            'removed_assignments' => $removedAssignments,
-        ]);
     }
 
     /** @return list<array<string, mixed>> */
     private function groups(): array
     {
         return $this->pdo->query('SELECT * FROM monitoring_groups ORDER BY name, id')?->fetchAll() ?? [];
-    }
-
-    private function defaultOfflineTimeout(): int
-    {
-        $statement = $this->pdo->prepare(
-            "SELECT setting_value FROM app_settings WHERE setting_key = 'default_offline_timeout'"
-        );
-        $statement->execute();
-        $value = $statement->fetchColumn();
-        if ($value === false) {
-            return 300;
-        }
-        try {
-            return max(0, min(86400, (int) json_decode((string) $value, true, 512, JSON_THROW_ON_ERROR)));
-        } catch (JsonException) {
-            return 300;
-        }
     }
 
     /** @return array{linux: string, windows: string} */
@@ -563,15 +495,6 @@ final class ServerController
         return strtr($value, ['\\' => '\\\\', '%' => '\\%', '_' => '\\_']);
     }
 
-    private function optionalId(mixed $value): ?int
-    {
-        if ($value === null || $value === '') {
-            return null;
-        }
-        $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        return $id === false ? null : $id;
-    }
-
     /** @return list<string> */
     private function decodeStringList(mixed $value): array
     {
@@ -592,36 +515,7 @@ final class ServerController
 
     private function detachWebsiteProbeAssignments(int $serverId): void
     {
-        $statement = $this->pdo->prepare(
-            'SELECT website_id FROM website_probe_agents WHERE server_id = :server_id'
-        );
-        $statement->execute(['server_id' => $serverId]);
-        $websiteIds = array_map('intval', array_column($statement->fetchAll(), 'website_id'));
-        if ($websiteIds === []) {
-            return;
-        }
-
-        $this->pdo->prepare(
-            'DELETE FROM website_probe_agents WHERE server_id = :server_id'
-        )->execute(['server_id' => $serverId]);
-
-        $count = $this->pdo->prepare(
-            'SELECT count(*) FROM website_probe_agents WHERE website_id = :website_id'
-        );
-        $update = $this->pdo->prepare(
-            'UPDATE websites
-             SET central_probe_enabled = TRUE,
-                 probe_quorum = LEAST(probe_quorum, :points)
-             WHERE id = :website_id'
-        );
-        foreach ($websiteIds as $websiteId) {
-            $count->execute(['website_id' => $websiteId]);
-            $agents = (int) $count->fetchColumn();
-            $update->execute([
-                'website_id' => $websiteId,
-                'points' => 1 + $agents,
-            ]);
-        }
+        (new \App\Services\InventoryService($this->pdo))->detachWebsiteProbeAssignments($serverId);
     }
 
     private function databaseBool(mixed $value): bool

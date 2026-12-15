@@ -80,6 +80,21 @@ final class WebsiteDetailControllerTest extends TestCase
         }
     }
 
+    public function testOverviewDisplaysTlsCertificateAndRemainingDays(): void
+    {
+        $endpoint = (int)self::$pdo->query("SELECT id FROM website_endpoints WHERE website_id=".$this->websiteId." ORDER BY id LIMIT 1")->fetchColumn();
+        $target=(int)self::$pdo->query("INSERT INTO website_tls_targets(website_id,endpoint_id,hostname,port,source)
+            VALUES(".$this->websiteId.",".$endpoint.",'fixture.internal',5222,'configured') RETURNING id")->fetchColumn();
+        self::$pdo->exec("INSERT INTO website_tls_state(tls_target_id,status,not_after,checked_at)
+            VALUES(".$target.",'warning',CURRENT_TIMESTAMP+INTERVAL '10 days',CURRENT_TIMESTAMP)");
+        $response=$this->controller->show((new ServerRequestFactory())->createServerRequest('GET','/sites/'.$this->websiteId),
+            (new ResponseFactory())->createResponse(),['id'=>(string)$this->websiteId]);
+        self::assertSame(200,$response->getStatusCode());
+        self::assertStringContainsString('website-tls-certificates',(string)$response->getBody());
+        self::assertStringContainsString('fixture.internal:5222',(string)$response->getBody());
+        self::assertStringContainsString('text-bg-warning',(string)$response->getBody());
+    }
+
     public function testEventsShowProbePointTransitionHistory(): void
     {
         $agentId = (int) self::$pdo?->query(

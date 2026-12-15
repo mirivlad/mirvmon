@@ -292,40 +292,15 @@ final class ServerRepository
         }
 
         try {
+            $lock = $this->pdo->prepare('SELECT id FROM servers WHERE id = :server_id FOR UPDATE');
+            $lock->execute(['server_id' => $serverId]);
             $delete = $this->pdo->prepare(
                 'DELETE FROM metric_thresholds WHERE server_id = :server_id'
             );
             $delete->execute(['server_id' => $serverId]);
 
-            $insert = $this->pdo->prepare(
-                <<<'SQL'
-                INSERT INTO metric_thresholds (
-                    server_id,
-                    metric_id,
-                    warning_threshold,
-                    critical_threshold,
-                    duration_seconds,
-                    recovery_duration_seconds
-                )
-                VALUES (
-                    :server_id,
-                    :metric_id,
-                    :warning_threshold,
-                    :critical_threshold,
-                    :duration_seconds,
-                    :recovery_duration_seconds
-                )
-                SQL
-            );
             foreach ($thresholds as $threshold) {
-                $insert->execute([
-                    'server_id' => $serverId,
-                    'metric_id' => $threshold['metric_id'],
-                    'warning_threshold' => $threshold['warning'],
-                    'critical_threshold' => $threshold['critical'],
-                    'duration_seconds' => $threshold['duration'],
-                    'recovery_duration_seconds' => $threshold['recovery'],
-                ]);
+                $this->setThreshold($serverId, $threshold['metric_id'], $threshold['warning'], $threshold['critical'], $threshold['duration'], $threshold['recovery']);
             }
 
             if ($ownsTransaction) {
@@ -338,6 +313,29 @@ final class ServerRepository
 
             throw $exception;
         }
+    }
+
+    public function setThreshold(int $serverId, int $metricId, float $warning, float $critical, int $duration, int $recovery): void
+    {
+        if (!is_finite($warning) || !is_finite($critical) || $critical < $warning
+            || $duration < 0 || $duration > 86400 || $recovery < 0 || $recovery > 86400) {
+            throw new \InvalidArgumentException('Invalid metric threshold.');
+        }
+        $statement = $this->pdo->prepare(
+            'INSERT INTO metric_thresholds (server_id,metric_id,warning_threshold,critical_threshold,duration_seconds,recovery_duration_seconds)
+             VALUES (:server_id,:metric_id,:warning,:critical,:duration,:recovery)
+             ON CONFLICT (server_id,metric_id) DO UPDATE SET warning_threshold=EXCLUDED.warning_threshold,
+                critical_threshold=EXCLUDED.critical_threshold,duration_seconds=EXCLUDED.duration_seconds,
+                recovery_duration_seconds=EXCLUDED.recovery_duration_seconds,updated_at=CURRENT_TIMESTAMP'
+        );
+        $statement->execute(['server_id'=>$serverId,'metric_id'=>$metricId,'warning'=>$warning,'critical'=>$critical,'duration'=>$duration,'recovery'=>$recovery]);
+    }
+
+    public function deleteThreshold(int $serverId, int $metricId): bool
+    {
+        $stmt = $this->pdo->prepare('DELETE FROM metric_thresholds WHERE server_id=:server_id AND metric_id=:metric_id');
+        $stmt->execute(['server_id'=>$serverId,'metric_id'=>$metricId]);
+        return $stmt->rowCount() === 1;
     }
 
     /** @param list<string> $services */

@@ -9,6 +9,8 @@
 
 ## Эксплуатация
 
+- [REST API и MCP](management-api.md) — токены, разрешения, подключение, операции и сетевые проверки;
+- [OpenAPI 3.1](management-openapi.json) — машинно-читаемые схемы REST-запросов;
 - [Агент](agent.md) — команды, пути, конфигурация, `health.json`, proxy, self-update;
 - [Troubleshooting](troubleshooting.md) — пошаговая диагностика server/agent/DNS/TLS/auth;
 - [FAQ](faq.md) — короткие ответы на частые вопросы;

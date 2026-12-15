@@ -72,6 +72,7 @@ final class WebsiteProbeAssignmentService
             JOIN website_endpoints AS endpoints ON endpoints.website_id = websites.id
             WHERE assignments.server_id = :server_id
               AND websites.is_active = TRUE
+              AND endpoints.url ~ '^https?://'
               AND endpoints.auth_type = 'none'
               AND endpoints.auth_encrypted IS NULL
               AND endpoints.headers_encrypted IS NULL

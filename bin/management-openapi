@@ -1,0 +1,62 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+require dirname(__DIR__).'/vendor/autoload.php';
+
+use App\Management\InventoryOperations;
+use App\Management\ManagementRoutes;
+
+$definitions=InventoryOperations::definitions()+[
+    'list_servers'=>['scope'=>'servers:read','write'=>false,'properties'=>[
+        'after'=>['type'=>'integer','minimum'=>0,'default'=>0],
+        'limit'=>['type'=>'integer','minimum'=>1,'maximum'=>100,'default'=>50]],'required'=>[]],
+    'get_server'=>['scope'=>'servers:read','write'=>false,'properties'=>['id'=>['type'=>'integer','minimum'=>1]],'required'=>['id']],
+];
+$paths=[];
+foreach (array_merge([['GET','/servers','list_servers'],['GET','/servers/{id:[0-9]+}','get_server']],ManagementRoutes::inventory()) as [$method,$path,$name]) {
+    $def=$definitions[$name];
+    $properties=$def['properties'];
+    $required=$def['required'];
+    $path=str_replace('{id:[0-9]+}','{id}',$path);
+    $parameters=[];
+    if (str_contains($path,'{id}')) {
+        $parameters[]=['name'=>'id','in'=>'path','required'=>true,'schema'=>$properties['id']];
+        unset($properties['id']);
+        $required=array_values(array_diff($required,['id']));
+    }
+    $operation=[
+        'operationId'=>$name.($name==='list_certificates' && str_contains($path,'{id}')?'_for_website':''),
+        'summary'=>str_replace('_',' ',$name),
+        'x-mcp-tool'=>$name,'x-required-scope'=>$def['scope'],
+        'security'=>[['managementBearer'=>[]]],
+        'responses'=>[
+            str_starts_with($name,'create_')?'201':'200'=>['description'=>'Operation result','content'=>['application/json'=>['schema'=>['type'=>'object','additionalProperties'=>true]]]],
+            '400'=>['$ref'=>'#/components/responses/Error'],
+            '401'=>['$ref'=>'#/components/responses/Error'],
+            '403'=>['$ref'=>'#/components/responses/Error'],
+            '404'=>['$ref'=>'#/components/responses/Error'],
+            '409'=>['$ref'=>'#/components/responses/Error'],
+            '429'=>['$ref'=>'#/components/responses/Error'],
+        ],
+    ];
+    if ($def['write']) {
+        $operation['requestBody']=['required'=>true,'content'=>['application/json'=>['schema'=>[
+            'type'=>'object','properties'=>(object)$properties,'required'=>$required,'additionalProperties'=>false]]]];
+    } else {
+        foreach ($properties as $field=>$schema) {
+            $parameters[]=['name'=>$field,'in'=>'query','required'=>in_array($field,$required,true),'schema'=>$schema];
+        }
+    }
+    if ($parameters!==[]) $operation['parameters']=$parameters;
+    $paths[$path][strtolower($method)]=$operation;
+}
+ksort($paths);
+$document=['openapi'=>'3.1.0','info'=>['title'=>'MirvMon Management API','version'=>'0.10.0',
+    'description'=>'Management Bearer tokens. Request schemas derive from the shared MCP/REST operation registry. Response objects are described in management-api.md.'],
+    'servers'=>[['url'=>'/api/v1/management']],'paths'=>$paths,
+    'components'=>['securitySchemes'=>['managementBearer'=>['type'=>'http','scheme'=>'bearer']],
+        'responses'=>['Error'=>['description'=>'Request rejected','content'=>['application/json'=>['schema'=>['type'=>'object','properties'=>[
+            'error'=>['type'=>'object','properties'=>['code'=>['type'=>'string'],'message'=>['type'=>'string']],'required'=>['code','message']]],'required'=>['error']]]]]]]];
+echo json_encode($document,JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR),"\n";

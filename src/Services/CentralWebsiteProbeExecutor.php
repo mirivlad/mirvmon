@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Domain\Websites\DomainRegistrationResult;
+use App\Domain\Websites\NetworkEndpoint;
 use App\Domain\Websites\TlsInspectionResult;
 use App\Domain\Websites\WebsiteCheckResult;
 use App\Domain\Websites\WebsiteEndpointDefinition;
@@ -35,6 +36,15 @@ final class CentralWebsiteProbeExecutor implements WebsiteProbeExecutor
                 $row = $this->websites->endpointForCheck((int) $job['endpoint_id']);
                 if ($row === null) {
                     throw new RuntimeException('Website endpoint is missing.');
+                }
+                $network = NetworkEndpoint::fromUrl((string)$row['url']);
+                if ($network !== null) {
+                    $results[] = ['job_id'=>(int)$job['id'],'result'=>(new NetworkEndpointChecker())->check(
+                        $network,(int)$job['website_id'],(int)$job['endpoint_id'],(int)$row['timeout_seconds'],
+                        $this->bool($row['allow_self_signed']),(bool)$job['manual'],
+                        isset($row['warning_total_ms'])?(int)$row['warning_total_ms']:null,
+                        isset($row['critical_total_ms'])?(int)$row['critical_total_ms']:null)];
+                    continue;
                 }
                 $httpJobs[] = [
                     'definition' => $this->definition($row),
@@ -107,7 +117,7 @@ final class CentralWebsiteProbeExecutor implements WebsiteProbeExecutor
     private function tlsResult(array $job): TlsInspectionResult
     {
         $statement = $this->pdo->prepare(
-            'SELECT targets.*, endpoints.allow_self_signed
+            'SELECT targets.*, endpoints.url, endpoints.timeout_seconds
              FROM website_tls_targets AS targets JOIN website_endpoints AS endpoints ON endpoints.id = targets.endpoint_id
              WHERE targets.id = :id'
         );
@@ -124,6 +134,8 @@ final class CentralWebsiteProbeExecutor implements WebsiteProbeExecutor
             (int) $row['port'],
             $this->bool($row['allow_self_signed']),
             new DateTimeImmutable(),
+            NetworkEndpoint::fromUrl((string)$row['url'])->protocol ?? 'tls',
+            NetworkEndpoint::fromUrl((string)$row['url']) !== null ? (int)$row['timeout_seconds'] : 10,
         );
     }
 

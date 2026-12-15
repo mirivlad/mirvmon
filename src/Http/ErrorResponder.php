@@ -64,7 +64,7 @@ final class ErrorResponder
             }
         }
 
-        $apiRequest = str_starts_with($request->getUri()->getPath(), '/api/')
+        $apiRequest = $request->getUri()->getPath() === '/mcp' || str_starts_with($request->getUri()->getPath(), '/api/')
             || str_contains(strtolower($request->getHeaderLine('Accept')), 'application/json');
 
         $response = $this->responseFactory->createResponse($status);
