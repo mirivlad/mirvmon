@@ -53,7 +53,7 @@ foreach (array_merge([['GET','/servers','list_servers'],['GET','/servers/{id:[0-
     $paths[$path][strtolower($method)]=$operation;
 }
 ksort($paths);
-$document=['openapi'=>'3.1.0','info'=>['title'=>'MirvMon Management API','version'=>'0.10.0',
+$document=['openapi'=>'3.1.0','info'=>['title'=>'MirvMon Management API','version'=>'0.10.1',
     'description'=>'Management Bearer tokens. Request schemas derive from the shared MCP/REST operation registry. Response objects are described in management-api.md.'],
     'servers'=>[['url'=>'/api/v1/management']],'paths'=>$paths,
     'components'=>['securitySchemes'=>['managementBearer'=>['type'=>'http','scheme'=>'bearer']],

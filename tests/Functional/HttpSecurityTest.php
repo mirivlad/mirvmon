@@ -228,6 +228,16 @@ final class HttpSecurityTest extends TestCase
         self::assertSame(401, $response->getStatusCode());
     }
 
+    public function testManagementTokenRevealRequiresPostAndCsrf(): void
+    {
+        [, $sessionId] = $this->authenticatedSession();
+        $path='/admin/api-tokens/1/reveal';
+        self::assertSame(405,$this->app->handle($this->request('GET',$path)
+            ->withCookieParams(['mirvmon_test'=>$sessionId]))->getStatusCode());
+        self::assertSame(400,$this->app->handle($this->request('POST',$path)
+            ->withCookieParams(['mirvmon_test'=>$sessionId])->withParsedBody([]))->getStatusCode());
+    }
+
     public function testLogoutIsPostOnlyAndRejectsMissingCsrfToken(): void
     {
         [, $sessionId] = $this->authenticatedSession();

@@ -158,11 +158,16 @@ final class AppFactory
         });
         $protected->add($auditTrail)->add($csrf)->add($auth);
 
-        $managementTokens = new \App\Management\ManagementTokenStore($pdo);
-        $tokenAdmin = new \App\Management\TokenAdminController($pdo, $managementTokens, $twig, $translator);
+        $managementTokens = new \App\Management\ManagementTokenStore($pdo, $container->get(\App\Security\SecretCipher::class));
+        $tokenAdmin = new \App\Management\TokenAdminController($pdo, $managementTokens, $twig, $translator, $container->get(\App\Services\PublicUrlResolver::class));
         $administration = $app->group('/admin', function (RouteCollectorProxyInterface $group) use ($container, $tokenAdmin): void {
             $group->get('/api-tokens', [$tokenAdmin, 'index']);
             $group->post('/api-tokens', [$tokenAdmin, 'issue']);
+            $group->post('/api-tokens/{id:[0-9]+}/reveal', static function (
+                ServerRequestInterface $request, ResponseInterface $response, array $args
+            ) use ($tokenAdmin): ResponseInterface {
+                return $tokenAdmin->reveal($request, $response, (string) $args['id']);
+            });
             $group->post('/api-tokens/{id:[0-9]+}/revoke', static function (
                 ServerRequestInterface $request, ResponseInterface $response, array $args
             ) use ($tokenAdmin): ResponseInterface {

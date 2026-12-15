@@ -6,6 +6,15 @@ Git history. Until a release tag is created, current work stays under
 
 ## Unreleased
 
+## 0.10.1
+
+- Move token creation into a responsive modal with a select-all permissions option and preserve invalid form input.
+- Support non-expiring management tokens by entering 0 days.
+- Permit explicit repeat display of active new tokens by their owning administrator, using encrypted storage, CSRF, audit and no-store responses. Preserve hash-only token compatibility.
+- Add a connection guide modal with an installation-specific MCP URL, LM Studio JSON example and conditional ChatGPT web instructions.
+- Migration 039 makes the expiry nullable and adds encrypted token storage; revocation and DR restore discard the encrypted copy.
+
+
 ## 0.10.0
 
 - Add management REST API and MCP Streamable HTTP with 58 tools, 59 REST operations, 26 scopes, server/website restrictions, expiring/revocable tokens, audit and idempotent writes.

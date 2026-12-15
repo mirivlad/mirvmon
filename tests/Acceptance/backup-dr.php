@@ -283,7 +283,7 @@ try {
     assertSame($sourceToken, tokenRow($pdoB, $serverId), 'Permanent agent token hash/generation changed during restore.');
     assertSame(0, scalarInt($pdoB, 'SELECT count(*) FROM management_tokens WHERE revoked_at IS NULL'), 'Management tokens were resurrected by restore.');
     assertSame(0, scalarInt($pdoB, 'SELECT count(*) FROM management_requests'), 'Old management replay records survived restore.');
-    assertSame(null, (new \App\Management\ManagementTokenStore($pdoB))->authenticate('Bearer '.$managementToken), 'Restored management credential remains valid.');
+    assertSame(null, (new \App\Management\ManagementTokenStore($pdoB, new SecretCipher($keyBBytes)))->authenticate('Bearer '.$managementToken), 'Restored management credential remains valid.');
 
     assertSame(0, scalarInt($pdoB, 'SELECT count(*) FROM installer_tokens WHERE consumed_at IS NULL'), 'Unused installer tokens were resurrected after restore.');
     assertSame(0, scalarInt($pdoB, 'SELECT count(*) FROM windows_installer_download_tokens WHERE consumed_at IS NULL'), 'Unused Windows download tickets were resurrected after restore.');

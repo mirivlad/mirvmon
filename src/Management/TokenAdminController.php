@@ -6,6 +6,7 @@ namespace App\Management;
 
 use App\I18n\Translator;
 use App\Repositories\AuditLogRepository;
+use App\Services\PublicUrlResolver;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use PDO;
@@ -21,12 +22,13 @@ final class TokenAdminController
         private readonly ManagementTokenStore $tokens,
         private readonly Twig $twig,
         private readonly Translator $translator,
+        private readonly PublicUrlResolver $urlResolver,
     ) {
     }
 
     public function index(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
-        return $this->render($response);
+        return $this->render($request, $response);
     }
 
     public function issue(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
@@ -34,43 +36,57 @@ final class TokenAdminController
         $body = $request->getParsedBody();
         $body = is_array($body) ? $body : [];
         $name = $body['name'] ?? null;
-        $days = filter_var($body['days'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 365]]);
+        $days = filter_var($body['days'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 365]]);
         $mode = $body['access'] ?? null;
         $scopes = $body['scopes'] ?? [];
         if (!is_array($scopes) || !array_is_list($scopes) || array_filter($scopes, 'is_string') !== $scopes) {
-            return $this->invalid($response);
+            return $this->invalid($request, $response);
         }
         try {
             $ids = $this->parseIds($mode, $body['server_ids'] ?? '');
             $websiteIds = $this->parseIds($body['website_access'] ?? 'all', $body['website_ids'] ?? '');
         } catch (InvalidArgumentException) {
-            return $this->invalid($response);
+            return $this->invalid($request, $response);
         }
         if (!is_string($name) || !is_int($days)) {
-            return $this->invalid($response);
+            return $this->invalid($request, $response);
         }
 
         $this->pdo->beginTransaction();
         try {
-            $credential = $this->tokens->issue($this->owner(), $name, $scopes, $ids, new DateTimeImmutable('+' . $days . ' days'), $websiteIds);
+            $credential = $this->tokens->issue($this->owner(), $name, $scopes, $ids, $days === 0 ? null : new DateTimeImmutable('+' . $days . ' days'), $websiteIds);
             $this->audit('management_token.issue', $credential['id']);
             $this->pdo->commit();
         } catch (InvalidArgumentException) {
             $this->pdo->rollBack();
-            return $this->invalid($response);
+            return $this->invalid($request, $response);
         } catch (Throwable $exception) {
             $this->pdo->rollBack();
             throw $exception;
         }
 
-        return $this->render($response, $credential['token']);
+        return $this->render($request, $response, $credential['token']);
+    }
+
+    public function reveal(ServerRequestInterface $request, ResponseInterface $response, string $rawId): ResponseInterface
+    {
+        $id = filter_var($rawId, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
+        if ($id === false) {
+            return $this->render($request, $response->withStatus(404), revealUnavailable: true);
+        }
+        $credential = $this->tokens->reveal($id,$this->owner());
+        if ($credential === null) {
+            return $this->render($request, $response->withStatus(404), revealUnavailable: true);
+        }
+        $this->audit('management_token.reveal',$id);
+        return $this->render($request,$response,$credential);
     }
 
     public function revoke(ServerRequestInterface $request, ResponseInterface $response, string $rawId): ResponseInterface
     {
         $id = filter_var($rawId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if ($id === false) {
-            return $this->invalid($response);
+            return $this->invalid($request, $response);
         }
         $this->pdo->beginTransaction();
         try {
@@ -125,19 +141,32 @@ final class TokenAdminController
         );
     }
 
-    private function invalid(ResponseInterface $response): ResponseInterface
+    private function invalid(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
-        return $this->render($response->withStatus(400), null, true);
+        return $this->render($request, $response->withStatus(400), null, true);
     }
 
-    private function render(ResponseInterface $response, ?string $credential = null, bool $invalid = false): ResponseInterface
+    private function render(ServerRequestInterface $request, ResponseInterface $response, ?string $credential = null, bool $invalid = false, bool $revealUnavailable = false): ResponseInterface
     {
+        $endpoint = $this->urlResolver->resolve($request).'/mcp';
+        $body = $request->getParsedBody();
+        $body = $invalid && is_array($body) ? $body : [];
+        $formValues = array_intersect_key(array_filter($body,'is_string'),
+            array_flip(['name','days','access','server_ids','website_access','website_ids']));
+        $formValues['scopes'] = isset($body['scopes']) && is_array($body['scopes'])
+            ? array_values(array_filter($body['scopes'],'is_string')) : ($invalid ? [] : ['servers:read']);
         return $this->twig->render($response->withHeader('Cache-Control', 'no-store'), 'admin/api-tokens.twig', [
             'title' => $this->translator->trans('management.title'),
             'scopes' => ManagementTokenStore::SCOPES,
             'tokens' => $this->tokens->listForOwner($this->owner()),
             'credential' => $credential,
             'invalid' => $invalid,
+            'reveal_unavailable' => $revealUnavailable,
+            'mcp_endpoint' => $endpoint,
+            'mcp_example' => json_encode(['mcpServers'=>['mirvmon'=>[
+                'url'=>$endpoint,'headers'=>['Authorization'=>'Bearer YOUR_MIRVMON_TOKEN']]]],
+                JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR),
+            'form_values' => $formValues,
         ]);
     }
 }

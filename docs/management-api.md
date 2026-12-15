@@ -1,4 +1,4 @@
-# Management API and MCP — v0.10.0
+# Management API and MCP — v0.10.1
 
 MirvMon 0.10.0 provides 58 MCP tools and 59 REST operations with 26 independently selectable permissions. This guide describes the implemented monitoring-management surface; it is not a remote shell or an API for every administration screen.
 
@@ -44,10 +44,24 @@ an explicit non-secret projection and Cache-Control: no-store.
 
 ## Token administration
 
-Settings → API and MCP tokens. An active administrator can create or revoke
-their own token, with a lifetime of 1–365 days and explicit access to all or
-selected server and website IDs. The token is shown only in the creation response; hashes
-are never shown. Creation and revocation are audited without credential values.
+Settings → API and MCP tokens. The Create token button opens a modal with
+name, individual permissions, resource access and a lifetime in days.
+Zero means no expiry; 1–365 means a finite lifetime. New tokens retain an
+APP_KEY-encrypted copy in addition to the SHA-256 authentication hash.
+The owning active administrator can explicitly show an active token again
+using its table button. The reveal action is POST with CSRF protection,
+no-store response and an audit event without the credential. Revocation
+removes the encrypted copy. The normal list never includes the secret
+or ciphertext. Tokens from 0.10.0 continue to authenticate until expiration
+or revocation, but cannot be revealed because only their hash was stored.
+Reissue them if the value has been lost. Do not lose or disclose APP_KEY.
+
+Use the Connection guide modal for the installation-specific MCP URL
+and LM Studio mcp.json example with a placeholder Bearer token. The ChatGPT
+web instructions describe the account/workspace requirements and the
+need for compatible Bearer authentication. Do not put credentials in the
+URL or disable authentication. Actual ChatGPT connection is not yet verified.
+
 REST and MCP share a limit of 120 authenticated requests per minute per token.
 
 ## MCP
