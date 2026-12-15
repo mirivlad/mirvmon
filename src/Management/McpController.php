@@ -76,6 +76,9 @@ final class McpController
             if (!$principal->allows($definition['scope']) || ($definition['global'] && ($principal->serverIds !== null || $principal->websiteIds !== null))) {
                 continue;
             }
+            if ($name === 'create_website' && $principal->websiteIds !== null) {
+                continue;
+            }
             $builder->addTool(
                 function (RequestContext $context) use ($principal, $name): CallToolResult {
                     $call = $context->getRequest();
@@ -101,6 +104,15 @@ final class McpController
                     'get_processes' => 'Read the latest process snapshot, excluding command lines.',
                     'get_agent_config' => 'Read agent configuration without credentials.',
                     'get_agent_status' => 'Read agent version and last contact information.',
+                    'create_website' => 'Create a website and primary HTTP/HTTPS check. Internal hosts and nonstandard ports are supported.',
+                    'update_website' => 'Patch site metadata, domain and certificate thresholds; omitted fields stay unchanged.',
+                    'delete_website' => 'Permanently remove a website and its monitoring history. Requires confirmation.',
+                    'pause_website' => 'Pause monitoring for a website. Requires confirmation.',
+                    'resume_website' => 'Resume scheduled monitoring for a website.',
+                    'run_website_check' => 'Enqueue the existing checks for a website; no arbitrary request or response body.',
+                    'create_endpoint' => 'Add an HTTP/HTTPS endpoint to a website, optionally making it primary.',
+                    'update_endpoint' => 'Patch an endpoint; to change a URL with stored credentials, clear them explicitly or re-enter in the UI.',
+                    'delete_endpoint' => 'Delete a non-primary endpoint. Select another primary first if needed. Requires confirmation.',
                     'list_websites' => 'List monitored websites and status within this token’s website scope.',
                     'get_website' => 'Read website status, domain expiry and certificate thresholds.',
                     'list_website_endpoints' => 'List endpoint status and origin, without credentials or URL paths and queries.',
@@ -116,7 +128,7 @@ final class McpController
                     'list_metric_thresholds' => 'List explicitly configured metric thresholds.',
                     default => 'Read monitoring information.',
                 },
-                annotations: new ToolAnnotations(readOnlyHint: !$definition['write'], destructiveHint: str_starts_with($name,'delete_') || in_array($name,['remove_monitored_service','update_agent','update_agent_config'],true), idempotentHint: true, openWorldHint: false),
+                annotations: new ToolAnnotations(readOnlyHint: !$definition['write'], destructiveHint: str_starts_with($name,'delete_') || in_array($name,['remove_monitored_service','update_agent','update_agent_config','pause_website','update_endpoint'],true), idempotentHint: true, openWorldHint: in_array($name,['create_website','create_endpoint','update_endpoint','resume_website','run_website_check'],true)),
                 inputSchema: ['type'=>'object','properties'=>$definition['properties'],'required'=>$definition['required'],'additionalProperties'=>false],
             );
         }

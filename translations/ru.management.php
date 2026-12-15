@@ -38,4 +38,7 @@ return [
     'management.website_selected' => 'Только выбранные сайты',
     'management.website_ids' => 'ID сайтов через запятую',
     'management.website_all' => 'Все сайты',
+    'management.scope.websites:write' => 'Создание и изменение сайтов и адресов',
+    'management.scope.websites:delete' => 'Удаление сайтов и адресов',
+    'management.scope.checks:execute' => 'Запуск внеочередных проверок сайтов',
 ];

@@ -68,8 +68,7 @@ and the SDK's modern protocol path has not yet been verified.
 
 ## Outstanding before a production release
 
-Complete website write and operational coverage, remaining server configuration,
-network-probe policy, security/backup-restore acceptance,
+Complete operational coverage, remaining server configuration, distributed probe management, and client acceptance,
 OpenAPI, network probe types, and client and browser acceptance testing.
 This is a development branch, not a supported release.
 
@@ -181,6 +180,45 @@ a website outside its allowed IDs. Endpoint diagnostic results expose only
 the URL origin, not query strings, paths, credentials, headers, body content
 or assertion values. TLS status is the last observed state; days_remaining
 is calculated at query time from the recorded not_after. Lists use cursor
-pagination (after, limit up to 100). These are read-only operations; URL
-configuration and check scheduling remain disabled through management API
-until network-policy and SSRF controls have been reviewed.
+pagination (after, limit up to 100). The diagnostic operations are read-only. The write operations below use the same validated repository as the browser UI.
+
+
+## Website management
+
+| Method/path under /api/v1/management | MCP tool | Scope |
+| --- | --- | --- |
+| POST /websites | create_website | websites:write |
+| PATCH /websites/{id} | update_website | websites:write |
+| DELETE /websites/{id} | delete_website | websites:delete |
+| POST /websites/{id}/pause | pause_website | websites:write |
+| POST /websites/{id}/resume | resume_website | websites:write |
+| POST /websites/{id}/check | run_website_check | checks:execute |
+| POST /websites/{id}/endpoints | create_endpoint | websites:write |
+| PATCH /websites/{id}/endpoints | update_endpoint | websites:write |
+| DELETE /websites/{id}/endpoints | delete_endpoint | websites:delete |
+
+Create a site with name, url and request_key. Optional site settings include
+registration_domain, domain_check_enabled, default_interval_seconds and
+TLS/domain warning/critical day thresholds. The primary endpoint supports
+GET/HEAD, interval and timeout, redirect and status checks, response time
+thresholds and TLS expiry monitoring. Additional endpoints support name and
+is_primary. PATCH and DELETE identify a single endpoint via endpoint_id.
+Deleting the primary endpoint requires selecting another primary first.
+All writes use the existing replay/audit transaction. Deletion and pausing
+require confirmed=true. Manual checks enter the existing bounded queue and
+return the number enqueued, not the response body.
+
+HTTP/HTTPS monitoring intentionally accepts private IPv4/IPv6, localhost,
+internal names and nonstandard ports as the browser UI does. There is no
+mandatory IP/subnet allowlist. Creating sites requires all-website access;
+the site-scoped token can modify its own objects. Operations that affect
+assigned remote probes also require access to those servers. The existing
+endpoint count, interval, timeout, redirect and queue limits apply.
+
+Changing a stored endpoint URL or expanding credential redirect origins
+must not silently reuse stored credentials or custom headers. This invariant
+is enforced by the shared repository for UI and API. For now API/MCP can
+explicitly clear stored authentication and headers with clear_credentials=true;
+entering new secrets is supported by the browser UI. Secret values are not
+included in responses, audit or replay records. Tests use synthetic internal
+addresses and only enqueue jobs; they do not contact production services.

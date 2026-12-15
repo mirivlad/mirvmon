@@ -38,4 +38,7 @@ return [
     'management.website_selected' => 'Only selected websites',
     'management.website_ids' => 'Website IDs, comma separated',
     'management.website_all' => 'All websites',
+    'management.scope.websites:write' => 'Create and edit websites and endpoints',
+    'management.scope.websites:delete' => 'Delete websites and endpoints',
+    'management.scope.checks:execute' => 'Queue manual website checks',
 ];

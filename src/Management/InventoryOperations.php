@@ -11,7 +11,7 @@ use Throwable;
 
 final class InventoryOperations
 {
-    public function __construct(private readonly PDO $pdo, private readonly InventoryService $inventory, private readonly AgentOperations $agents)
+    public function __construct(private readonly PDO $pdo, private readonly InventoryService $inventory, private readonly AgentOperations $agents, private readonly WebsiteOperations $websites)
     {
     }
 
@@ -38,7 +38,32 @@ final class InventoryOperations
         $sitePage = ['after'=>['type'=>'integer','minimum'=>0],'limit'=>$page['limit']];
         $siteRead = static fn(string $scope,array $properties,array $required): array => [
             'scope'=>$scope,'global'=>false,'write'=>false,'properties'=>$properties,'required'=>$required,'resource'=>'website'];
+        $siteWrite = static fn(string $scope,array $properties,array $required): array => [
+            'scope'=>$scope,'global'=>false,'write'=>true,'properties'=>$properties,'required'=>$required,'resource'=>'website'];
+        $site = ['name'=>$name,'description'=>['type'=>['string','null'],'maxLength'=>10000],'group_id'=>$server['group_id'],
+            'registration_domain'=>['type'=>['string','null'],'maxLength'=>253],'domain_check_enabled'=>['type'=>'boolean'],
+            'default_interval_seconds'=>['type'=>'integer','minimum'=>10,'maximum'=>86400],
+            'tls_warning_days'=>['type'=>'integer','minimum'=>1,'maximum'=>3650],'tls_critical_days'=>['type'=>'integer','minimum'=>0,'maximum'=>3650],
+            'domain_warning_days'=>['type'=>'integer','minimum'=>1,'maximum'=>3650],'domain_critical_days'=>['type'=>'integer','minimum'=>0,'maximum'=>3650]];
+        $endpoint = ['url'=>['type'=>'string','minLength'=>1,'maxLength'=>8192],
+            'method'=>['type'=>'string','pattern'=>'^(GET|HEAD)$'],
+            'interval_seconds'=>['type'=>'integer','minimum'=>10,'maximum'=>86400],
+            'timeout_seconds'=>['type'=>'integer','minimum'=>1,'maximum'=>60],
+            'follow_redirects'=>['type'=>'boolean'],'max_redirects'=>['type'=>'integer','minimum'=>0,'maximum'=>10],
+            'status_check_enabled'=>['type'=>'boolean'],'expected_statuses'=>['type'=>'string','maxLength'=>500],
+            'warning_total_ms'=>['type'=>['integer','null'],'minimum'=>1,'maximum'=>60000],
+            'critical_total_ms'=>['type'=>['integer','null'],'minimum'=>1,'maximum'=>60000],
+            'allow_self_signed'=>['type'=>'boolean'],'tls_expiry_enabled'=>['type'=>'boolean']];
         return [
+            'create_website' => $siteWrite('websites:write',$site+$endpoint+$key,['name','url','request_key']),
+            'update_website' => $siteWrite('websites:write',['id'=>$id]+$site+$key,['id','request_key']),
+            'delete_website' => $siteWrite('websites:delete',['id'=>$id]+$confirmed+$key,['id','confirmed','request_key']),
+            'pause_website' => $siteWrite('websites:write',['id'=>$id]+$confirmed+$key,['id','confirmed','request_key']),
+            'resume_website' => $siteWrite('websites:write',['id'=>$id]+$key,['id','request_key']),
+            'run_website_check' => $siteWrite('checks:execute',['id'=>$id]+$key,['id','request_key']),
+            'create_endpoint' => $siteWrite('websites:write',['id'=>$id,'name'=>$name,'is_primary'=>['type'=>'boolean']]+$endpoint+$key,['id','name','url','request_key']),
+            'update_endpoint' => $siteWrite('websites:write',['id'=>$id,'endpoint_id'=>$id,'name'=>$name,'is_primary'=>['type'=>'boolean'],'clear_credentials'=>['type'=>'boolean']]+$endpoint+$key,['id','endpoint_id','request_key']),
+            'delete_endpoint' => $siteWrite('websites:delete',['id'=>$id,'endpoint_id'=>$id]+$confirmed+$key,['id','endpoint_id','confirmed','request_key']),
             'list_websites' => $siteRead('websites:read',$sitePage,[]),
             'get_website' => $siteRead('websites:read',['id'=>$id],['id']),
             'list_website_endpoints' => $siteRead('websites:read',['id'=>$id]+$sitePage,['id']),
@@ -109,7 +134,10 @@ final class InventoryOperations
                 throw new OperationException(404,'Resource not found.');
             }
         }
-        if (($definition['resource'] ?? 'server') === 'website') {
+        if ($operation === 'create_website' && $principal->websiteIds !== null) {
+            throw new OperationException(403,'Creating websites requires unrestricted website access.');
+        }
+        if (!$definition['write'] && ($definition['resource'] ?? 'server') === 'website') {
             return (new WebsiteReadService($this->pdo))->read($principal,$operation,$input);
         }
         if (!$definition['write']) {
@@ -139,11 +167,12 @@ final class InventoryOperations
             if ($row['result'] !== null) {
                 $result = json_decode((string) $row['result'], true, 512, JSON_THROW_ON_ERROR);
             } else {
-                $result = $this->mutate($principal, $operation, $input);
+                $result = ($definition['resource'] ?? 'server') === 'website'
+                    ? $this->websites->mutate($principal,$operation,$input) : $this->mutate($principal,$operation,$input);
                 $username = $this->pdo->prepare('SELECT username FROM users WHERE id=:id');
                 $username->execute(['id'=>$principal->userId]);
                 (new AuditLogRepository($this->pdo))->append($principal->userId, (string) $username->fetchColumn(), 'admin',
-                    'management.' . $operation, str_ends_with($operation,'_group') ? 'group' : 'server',
+                    'management.' . $operation, ($definition['resource'] ?? 'server') === 'website' ? 'website' : (str_ends_with($operation,'_group') ? 'group' : 'server'),
                     (string) $result['id'], null, $operation, ['credential_id'=>$principal->tokenId]);
                 $this->pdo->prepare('UPDATE management_requests SET result=CAST(:result AS jsonb) WHERE token_id=:token AND request_key=:key')
                     ->execute(['result'=>json_encode($result,JSON_THROW_ON_ERROR),'token'=>$principal->tokenId,'key'=>$key]);

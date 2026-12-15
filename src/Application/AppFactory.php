@@ -212,7 +212,9 @@ final class AppFactory
             new \App\Repositories\ServerRepository($pdo),
             new \App\Services\ServerStatusService(new \App\Services\ServerPlatformService())
         );
-        $inventory = new \App\Management\InventoryOperations($pdo, new \App\Services\InventoryService($pdo, $translator), new \App\Management\AgentOperations($pdo, static fn (): \App\Services\AgentUpdateService => $container->get(\App\Services\AgentUpdateService::class)));
+        $inventory = new \App\Management\InventoryOperations($pdo, new \App\Services\InventoryService($pdo, $translator), new \App\Management\AgentOperations($pdo, static fn (): \App\Services\AgentUpdateService => $container->get(\App\Services\AgentUpdateService::class)),
+            new \App\Management\WebsiteOperations($pdo, $container->get(\App\Repositories\WebsiteRepository::class),
+                $container->get(\App\Services\WebsiteEndpointValidator::class), $container->get(\App\Repositories\WebsiteCheckQueueRepository::class)));
         $management = new \App\Management\ManagementController($managementTokens, $managementServers, $inventory);
         $mcp = new \App\Management\McpController(
             $managementTokens,
@@ -246,6 +248,15 @@ final class AppFactory
             ['GET', '/servers/{id:[0-9]+}/agent/update', 'get_agent_update_status'],
             ['GET', '/servers/{id:[0-9]+}/agent/status', 'get_agent_status'],
             ['GET', '/servers/{id:[0-9]+}/thresholds', 'list_metric_thresholds'],
+            ['POST', '/websites', 'create_website'],
+            ['PATCH', '/websites/{id:[0-9]+}', 'update_website'],
+            ['DELETE', '/websites/{id:[0-9]+}', 'delete_website'],
+            ['POST', '/websites/{id:[0-9]+}/pause', 'pause_website'],
+            ['POST', '/websites/{id:[0-9]+}/resume', 'resume_website'],
+            ['POST', '/websites/{id:[0-9]+}/check', 'run_website_check'],
+            ['POST', '/websites/{id:[0-9]+}/endpoints', 'create_endpoint'],
+            ['PATCH', '/websites/{id:[0-9]+}/endpoints', 'update_endpoint'],
+            ['DELETE', '/websites/{id:[0-9]+}/endpoints', 'delete_endpoint'],
             ['GET', '/websites', 'list_websites'],
             ['GET', '/websites/{id:[0-9]+}', 'get_website'],
             ['GET', '/websites/{id:[0-9]+}/endpoints', 'list_website_endpoints'],
