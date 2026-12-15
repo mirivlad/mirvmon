@@ -39,7 +39,7 @@ final class SecurityHeadersMiddleware implements MiddlewareInterface
         $response = $response
             ->withHeader('X-Content-Type-Options', 'nosniff')
             ->withHeader('X-Frame-Options', 'DENY')
-            ->withHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+            ->withHeader('Referrer-Policy', $response->getHeaderLine('Referrer-Policy') === 'no-referrer' ? 'no-referrer' : 'strict-origin-when-cross-origin')
             ->withHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
             ->withHeader(
                 'Content-Security-Policy',

@@ -1,0 +1,22 @@
+{% extends 'login-layout.twig' %}
+{% set page_title = t('management.oauth_title') %}
+{% block content %}
+<div class="card"><div class="card-body">
+    <h1 class="h4">{{ t('management.oauth_title') }}</h1>
+    <p>{{ t('management.oauth_client') }}: <strong>{{ client }}</strong></p>
+    <p class="small text-break">{{ t('management.oauth_redirect') }}: <code>{{ redirect_uri }}</code></p>
+    <p>{{ t('management.oauth_access') }}:</p>
+    <ul>
+        <li>{{ t('management.oauth_read') }}</li>
+        {% if 'mirvmon:write' in scope %}<li>{{ t('management.oauth_write') }}</li>{% endif %}
+        {% if 'mirvmon:delete' in scope %}<li>{{ t('management.oauth_delete') }}</li>{% endif %}
+    </ul>
+    <p>{{ t('management.oauth_warning') }}</p>
+    <form method="post" action="/oauth/consent">
+        {% include 'partials/csrf.twig' %}
+        <input type="hidden" name="nonce" value="{{ nonce }}">
+        <button class="btn btn-primary" type="submit" name="decision" value="allow">{{ t('management.oauth_allow') }}</button>
+        <button class="btn btn-outline-secondary" type="submit" name="decision" value="deny">{{ t('management.oauth_deny') }}</button>
+    </form>
+</div></div>
+{% endblock %}

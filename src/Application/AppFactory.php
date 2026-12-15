@@ -221,12 +221,23 @@ final class AppFactory
             new \App\Management\WebsiteOperations($pdo, $container->get(\App\Repositories\WebsiteRepository::class),
                 $container->get(\App\Services\WebsiteEndpointValidator::class), $container->get(\App\Repositories\WebsiteCheckQueueRepository::class)), hash_hmac('sha256','mirvmon-management-replay-v1',(string)$settings['app_key']));
         $management = new \App\Management\ManagementController($managementTokens, $managementServers, $inventory);
+        $oauthService = new \App\Management\OAuthService($pdo,(string)($settings['public_base_url'] ?? ''));
+        $oauth = new \App\Management\OAuthController($oauthService,$twig);
+        $app->get('/.well-known/oauth-protected-resource/mcp',[$oauth,'resource']);
+        $app->get('/.well-known/oauth-protected-resource',[$oauth,'resource']);
+        $app->get('/.well-known/oauth-authorization-server',[$oauth,'metadata']);
+        $app->post('/oauth/register',[$oauth,'register']);
+        $app->post('/oauth/token',[$oauth,'token']);
+        $app->post('/oauth/revoke',[$oauth,'revoke']);
+        $app->get('/oauth/authorize',[$oauth,'authorize']);
+        $app->get('/oauth/consent',[$oauth,'consent'])->add($csrf)->add($admin)->add($auth);
+        $app->post('/oauth/consent',[$oauth,'decide'])->add($csrf)->add($admin)->add($auth);
         $mcp = new \App\Management\McpController(
             $managementTokens,
             $managementServers,
             $inventory,
             (string) ($settings['public_base_url'] ?? ''),
-            (string) ($settings['app_version'] ?? 'development')
+            (string) ($settings['app_version'] ?? 'development'), $oauthService
         );
         $app->any('/mcp', [$mcp, 'handle']);
         $app->get('/api/v1/management/servers', [$management, 'listServers']);
@@ -272,6 +283,10 @@ final class AppFactory
                 '/api/v1/metrics',
                 '/api/v1/management/*',
                 '/mcp',
+                '/.well-known/*',
+                '/oauth/register',
+                '/oauth/token',
+                '/oauth/revoke',
                 '/agent/binaries/*',
                 '/agent/install.sh',
                 '/agent/install.exe',

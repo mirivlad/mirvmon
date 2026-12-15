@@ -27,6 +27,7 @@ final class McpController
         private readonly InventoryOperations $inventory,
         private readonly string $publicBaseUrl,
         private readonly string $version,
+        private readonly ?OAuthService $oauth = null,
     ) {
     }
 
@@ -34,9 +35,9 @@ final class McpController
     {
         $host = parse_url($this->publicBaseUrl, PHP_URL_HOST);
         $allowedHosts = is_string($host) && $host !== '' ? [$host] : ['localhost', '127.0.0.1', '[::1]'];
-        $principal = $this->tokens->authenticate($request->getHeaderLine('Authorization'));
+        $principal = $this->tokens->authenticate($request->getHeaderLine('Authorization'), $this->oauth?->enabled() === true ? $this->oauth->resource : null);
         if ($principal === null) {
-            return $this->error($response, 401, 'unauthorized')->withHeader('WWW-Authenticate', 'Bearer');
+            return $this->error($response, 401, 'unauthorized')->withHeader('WWW-Authenticate', $this->oauth?->challenge() ?? 'Bearer');
         }
         if (!$this->tokens->consumeRequest($principal)) {
             return $this->error($response, 429, 'rate_limited')->withHeader('Retry-After', '60');

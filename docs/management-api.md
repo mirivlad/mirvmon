@@ -1,4 +1,4 @@
-# Management API and MCP — v0.10.1
+# Management API and MCP — v0.10.2
 
 MirvMon 0.10.0 provides 58 MCP tools and 59 REST operations with 26 independently selectable permissions. This guide describes the implemented monitoring-management surface; it is not a remote shell or an API for every administration screen.
 
@@ -58,9 +58,8 @@ Reissue them if the value has been lost. Do not lose or disclose APP_KEY.
 
 Use the Connection guide modal for the installation-specific MCP URL
 and LM Studio mcp.json example with a placeholder Bearer token. The ChatGPT
-web instructions describe the account/workspace requirements and the
-need for compatible Bearer authentication. Do not put credentials in the
-URL or disable authentication. Actual ChatGPT connection is not yet verified.
+web instructions describe native OAuth with dynamic client registration.
+Do not put credentials in the URL or disable authentication.
 
 REST and MCP share a limit of 120 authenticated requests per minute per token.
 
@@ -79,8 +78,46 @@ and per-request stateless revision 2026-07-28, tool discovery (including
 pagination), scoped reads and writes, token revocation and expiry, Origin
 validation and shared rate limits. Actual ChatGPT and LM Studio connection
 acceptance remains unverified. A client must support Streamable HTTP and
-sending the management Bearer credential. OAuth discovery and OAuth
-authorization-server flows are not implemented.
+sending a management Bearer credential or obtaining a resource-bound OAuth access token.
+
+## Native OAuth connection (ChatGPT web)
+
+The server supports OAuth authorization code + PKCE S256, dynamic client
+registration (DCR), protected-resource metadata, authorization-server
+metadata, token exchange, refresh and revocation. Set PUBLIC_BASE_URL to
+the canonical HTTPS origin; the proxy must forward /.well-known/* and
+/oauth/* as well as /mcp. Literal loopback HTTP is allowed for development.
+
+In ChatGPT web, use Plugins → + → Add custom MCP server where available.
+Set the URL to the public /mcp endpoint, Streamable HTTP, OAuth, DCR.
+Leave client ID and secret empty when dynamic registration is selected.
+Use these scopes for full monitoring management:
+
+    mirvmon:read mirvmon:write mirvmon:delete offline_access
+
+Read-only: mirvmon:read offline_access. The administrator signs in to
+MirvMon, checks the client name, callback URL and requested access, and
+explicitly approves or denies. OAuth permissions are hierarchical: read,
+write (including agent updates and notifications, excluding delete scopes),
+and delete (all 26 permissions). OAuth grants cover all monitored objects;
+manual tokens retain independently selectable permissions and object scopes.
+
+Access tokens expire after one hour; refresh grants expire after 30 days
+from the initial consent. Refresh rotates both tokens without changing the
+management credential ID. Reuse of a rotated refresh token revokes the grant.
+OAuth credentials are valid only for the canonical MCP resource, not REST.
+OAuth connections are shown in API and MCP tokens, with their refresh-grant
+expiry and a revoke button; OAuth token values are not recoverable.
+Manual Bearer tokens remain valid. Backup restore revokes existing grants.
+Do not log authorization codes, token responses or request bodies.
+DCR uses a bounded registration quota; production proxies can apply
+additional reasonable rate limits without breaking OAuth callbacks.
+CIMD, OIDC, client credentials and public listing are not implemented.
+
+Service integration tests cover discovery, PKCE, token exchange, permission
+boundaries, refresh rotation/reuse and revocation; HTTP tests cover consent,
+CSRF and authenticated MCP initialization with a synthetic browser session.
+Real ChatGPT connection remains to be verified after deployment.
 
 ## Quick start
 

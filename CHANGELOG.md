@@ -6,6 +6,14 @@ Git history. Until a release tag is created, current work stays under
 
 ## Unreleased
 
+## 0.10.2
+
+- Add native MCP OAuth authorization code + PKCE S256, DCR, discovery, explicit administrator consent, access/refresh rotation and revocation.
+- Add hierarchical mirvmon:read, mirvmon:write and mirvmon:delete OAuth scopes with offline_access support. Keep the existing manual-token permissions and object restrictions unchanged.
+- Bind OAuth credentials to the MCP resource, retain stable management identity across refreshes and revoke OAuth grants during disaster recovery.
+- Update the ChatGPT web connection guide; migration 040 adds OAuth storage.
+
+
 ## 0.10.1
 
 - Move token creation into a responsive modal with a select-all permissions option and preserve invalid form input.

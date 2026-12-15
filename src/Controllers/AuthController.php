@@ -106,6 +106,12 @@ final class AuthController
             unset($_SESSION['_remember_until']);
         }
         unset($_SESSION['flash_message'], $_SESSION['flash_type']);
+        $resume = $_SESSION['_management_oauth_resume'] ?? null;
+        unset($_SESSION['_management_oauth_resume']);
+        if (is_string($resume) && preg_match('/^[a-f0-9]{64}$/D',$resume) === 1) {
+            return $response->withHeader('Location','/oauth/consent?nonce='.$resume)->withStatus(303);
+        }
+
 
         return $response->withHeader('Location', '/')->withStatus(302);
     }

@@ -24,8 +24,10 @@ final class RestoredDatabaseNormalizer
         $this->pdo->beginTransaction();
         try {
             $this->pdo->exec('DELETE FROM login_attempts');
-            $this->pdo->exec('UPDATE management_tokens SET revoked_at=COALESCE(revoked_at,CURRENT_TIMESTAMP), token_encrypted=NULL');
+            $this->pdo->exec('UPDATE management_tokens SET revoked_at=COALESCE(revoked_at,CURRENT_TIMESTAMP), token_encrypted=NULL, oauth_refresh_hash=NULL');
             $this->pdo->exec('DELETE FROM management_requests');
+            $this->pdo->exec('DELETE FROM management_oauth_codes');
+            $this->pdo->exec('DELETE FROM management_oauth_used_refresh');
             $this->pdo->exec('DELETE FROM worker_heartbeats');
             foreach (['installer_tokens', 'windows_installer_download_tokens'] as $table) {
                 $this->pdo->exec(
