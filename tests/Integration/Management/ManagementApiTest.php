@@ -117,6 +117,27 @@ final class ManagementApiTest extends TestCase
         $deniedData = json_decode((string) $deniedResult->getBody(), true, 512, JSON_THROW_ON_ERROR);
         self::assertTrue($deniedData['result']['isError']);
 
+        $modern = function (string $method,array $params=[]) use ($factory,$token,$app) {
+            $request=$factory->createServerRequest('POST','https://monitor.example.test/mcp')
+                ->withHeader('Authorization','Bearer '.$token)
+                ->withHeader('Content-Type','application/json')
+                ->withHeader('Accept','application/json, text/event-stream')
+                ->withHeader('MCP-Protocol-Version','2026-07-28')->withHeader('Mcp-Method',$method);
+            if (isset($params['name'])) $request=$request->withHeader('Mcp-Name',$params['name']);
+            $params['_meta']=['io.modelcontextprotocol/protocolVersion'=>'2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities'=>(object)[]];
+            $request->getBody()->write(json_encode(['jsonrpc'=>'2.0','id'=>2,'method'=>$method,'params'=>$params],JSON_THROW_ON_ERROR));
+            return $app->handle($request);
+        };
+        $modernTools=$modern('tools/list');
+        self::assertSame(200,$modernTools->getStatusCode(),(string)$modernTools->getBody());
+        $modernData=json_decode((string)$modernTools->getBody(),true,512,JSON_THROW_ON_ERROR);
+        self::assertEqualsCanonicalizing(['list_servers','get_server'],array_column($modernData['result']['tools'],'name'));
+        $modernResult=$modern('tools/call',['name'=>'list_servers','arguments'=>(object)[]]);
+        self::assertSame(200,$modernResult->getStatusCode(),(string)$modernResult->getBody());
+        self::assertStringContainsString('allowed-server',(string)$modernResult->getBody());
+        self::assertStringNotContainsString('denied-server',(string)$modernResult->getBody());
+
         self::assertSame(403, $rpc('tools/list', [], 'https://untrusted.example.test')->getStatusCode());
         self::$pdo->exec("UPDATE management_tokens SET rate_count = 120, rate_window = date_trunc('minute', statement_timestamp()) WHERE id = " . $principal->tokenId);
         self::assertSame(429, $app->handle($request($base))->getStatusCode());

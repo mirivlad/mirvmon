@@ -6,6 +6,16 @@ Git history. Until a release tag is created, current work stays under
 
 ## Unreleased
 
+## 0.10.0
+
+- Add management REST API and MCP Streamable HTTP with 58 tools, 59 REST operations, 26 scopes, server/website restrictions, expiring/revocable tokens, audit and idempotent writes.
+- Manage server and group inventory, agent configuration and supported updates, diagnostics, thresholds, sites, HTTP authentication and assertions, distributed HTTP probe assignments, incidents, observations and maintenance windows.
+- Read infrastructure overview and reliability reports; send text messages via configured SMTP, Telegram and ChimePort destinations without changing notification configuration.
+- Add central TCP, direct TLS and SMTP/IMAP/POP3/XMPP client STARTTLS monitoring to existing endpoint scheduling, history, alerts and certificate expiry checks. Display TLS certificate details and update warning/critical severity.
+- Add generated OpenAPI request contract and MCP integration coverage for 2025-11-25 and 2026-07-28.
+- Apply migrations 035–038 automatically; no new Compose service or agent protocol change. Distributed non-HTTP checks, XMPP s2s and offline-independent local checks remain future work.
+
+
 ## 0.9.11
 
 - Redesign Notifications settings with three equal delivery methods (Email, Telegram and ChimePort) in one responsive form; remove text calling ChimePort an extra channel.

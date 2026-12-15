@@ -12,6 +12,8 @@ MirvMon — self-hosted система мониторинга серверов �
 
 - серверы: CPU, RAM, диски, I/O, сеть, температуры, uptime, процессы и systemd/Windows services;
 - сайты: HTTP(S), несколько endpoint, status ranges, redirects, TLS, проверка текста, auth/headers, сроки регистрации домена и распределённые проверки через выбранные серверные агенты;
+- сетевые сервисы: TCP, TLS и STARTTLS (SMTP, IMAP, POP3, XMPP client-to-server), централизованные проверки доступности и сертификатов;
+- REST API и MCP Streamable HTTP: 58 инструментов управления мониторингом, отдельные Bearer-токены с 26 разрешениями и ограничениями объектов;
 - история и графики на TimescaleDB, периоды от часа до года;
 - алерты, recovery, maintenance windows и единая лента инцидентов;
 - проактивные наблюдения: необычные CPU/RAM-паттерны и прогноз заполнения дисков до порогового алерта;
@@ -43,11 +45,17 @@ Production stack состоит из `app` и `db`; TLS обычно завер�
 
 1. Создайте Docker/Portainer stack из этого репозитория с compose-файлом `docker/docker-compose.yml`.
 2. Скопируйте переменные из `docker/.env.example` и обязательно задайте `APP_KEY`, `SETUP_TOKEN` и `DB_PASSWORD`.
-3. Укажите образ релиза, например `ghcr.io/mirivlad/mirvmon:0.9.11`.
+3. Укажите образ релиза, например `ghcr.io/mirivlad/mirvmon:0.10.0`.
 4. Настройте reverse proxy на приложение.
 5. Откройте `https://ваш-домен/setup`, введите `SETUP_TOKEN` и создайте первого администратора.
 
 Подробно: [INSTALL.md](INSTALL.md) и [docker/README.md](docker/README.md).
+
+## REST API и MCP
+
+В настройках администратора откройте «API и MCP токены», создайте токен с необходимыми правами и сохраните его: значение показывается один раз. REST расположен по /api/v1/management, MCP Streamable HTTP — по /mcp. Передавайте токен в заголовке Authorization: Bearer. Для удалённого MCP задайте PUBLIC_BASE_URL каноническим HTTPS-адресом установки. Поддерживаются чтение и изменение объектов мониторинга, диагностика, эксплуатационные операции и отправка уведомлений через настроенные каналы.
+
+Документация: [REST/MCP](docs/management-api.md), [OpenAPI 3.1](docs/management-openapi.json). Реальные ChatGPT и LM Studio clients требуют отдельной проверки способа подключения и поддержки Bearer-заголовка.
 
 ## Агент
 

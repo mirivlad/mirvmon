@@ -101,6 +101,8 @@ Telegram и SMTP настраиваются в `/admin/notifications`. Telegram 
 - `GET /livez` — только HTTP runtime;
 - `GET /readyz` — приложение и БД.
 
+Management REST (/api/v1/management/*) и MCP (/mcp) используют отдельные Bearer-токены с разрешениями и ограничениями объектов. Схемы REST генерируются командой bin/management-openapi; проверка соответствия выполняется в PHPUnit.
+
 Остальные UI/API endpoints требуют пользовательской сессии; administrative
 routes дополнительно требуют роли `admin`. Все изменяющие browser-запросы
 защищены CSRF и не должны переводиться на GET.

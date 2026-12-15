@@ -1,10 +1,10 @@
-# Management API and MCP — development contract
+# Management API and MCP — v0.10.0
 
-This development contract covers inventory writes, agent management and read-only diagnostics. It is not yet a complete MCP implementation.
+MirvMon 0.10.0 provides 58 MCP tools and 59 REST operations with 26 independently selectable permissions. This guide describes the implemented monitoring-management surface; it is not a remote shell or an API for every administration screen.
 
 ## Coverage inventory
 
-| Existing UI area (AppFactory routes) | Management surface | Planned permission |
+| Existing UI area (AppFactory routes) | Management surface | Permission / planned scope |
 | --- | --- | --- |
 | Dashboard, reliability, groups | overview, reliability, group list/detail | monitoring:read |
 | Servers, agent fleet, server detail | server list/detail, metrics, status, services, processes | servers:read, diagnostics:read |
@@ -37,7 +37,7 @@ GET /api/v1/management/servers/{id}
 Only management Bearer credentials with servers:read are accepted. Browser and
 agent credentials do not grant access. Token hashes are stored separately;
 expiry, revocation and active administrator ownership are checked on each call.
-Optional server IDs restrict both listing and direct lookup. A restricted
+Optional server and website IDs restrict both listing and direct lookup. A restricted
 lookup returns 404 just like a missing resource. Page size 1–100; use next_after
 until null (a full last page may be followed by an empty page). Responses use
 an explicit non-secret projection and Cache-Control: no-store.
@@ -46,7 +46,7 @@ an explicit non-secret projection and Cache-Control: no-store.
 
 Settings → API and MCP tokens. An active administrator can create or revoke
 their own token, with a lifetime of 1–365 days and explicit access to all or
-selected server IDs. The token is shown only in the creation response; hashes
+selected server and website IDs. The token is shown only in the creation response; hashes
 are never shown. Creation and revocation are audited without credential values.
 REST and MCP share a limit of 120 authenticated requests per minute per token.
 
@@ -54,22 +54,51 @@ REST and MCP share a limit of 120 authenticated requests per minute per token.
 
 POST /mcp — Streamable HTTP using the official PHP MCP SDK (mcp/sdk 0.10).
 Send an Authorization: Bearer header with a management token. The transport is
-sessionless and tools-only. The first tools are list_servers and get_server;
-they use the same ServerReadService and object restrictions as REST.
+sessionless and tools-only. The list_servers and get_server tools use the same ServerReadService and object restrictions as REST. Other operations share the typed inventory registry and business services.
 Set PUBLIC_BASE_URL to the canonical deployment URL for remote clients;
 without it MCP accepts only loopback Host values. Browser origins are checked
 by the SDK. No CORS origins are enabled. Do not expose a plain HTTP deployment
 to the public internet.
 
-The current integration test exercises the handshake-era protocol 2025-11-25,
-tool discovery, scoped reads, token revocation and expiry, Origin validation
-and shared rate limits. Compatibility with actual ChatGPT and LM Studio clients
-and the SDK's modern protocol path has not yet been verified.
+Integration tests exercise both the handshake-era protocol 2025-11-25
+and per-request stateless revision 2026-07-28, tool discovery (including
+pagination), scoped reads and writes, token revocation and expiry, Origin
+validation and shared rate limits. Actual ChatGPT and LM Studio connection
+acceptance remains unverified. A client must support Streamable HTTP and
+sending the management Bearer credential. OAuth discovery and OAuth
+authorization-server flows are not implemented.
 
-## Outstanding before a production release
+## Quick start
 
-Complete operational coverage, remaining server and endpoint configuration, OpenAPI, network probe types, and client and browser acceptance testing.
-This is a development branch, not a supported release.
+Create a management token in Settings → API and MCP tokens. Use the
+canonical HTTPS origin of your installation (the examples use
+monitor.example.test). Supply the Authorization header with the token on
+every request. Do not put credentials in the URL or commit them to Git.
+
+    curl -H "Authorization: Bearer $MIRVMON_TOKEN" \
+      https://monitor.example.test/api/v1/management/overview
+
+The token needs monitoring:read for this example. For MCP, configure a
+remote Streamable HTTP server at https://monitor.example.test/mcp with
+the same Authorization header in a compatible client. Follow nextCursor
+on tools/list. Choose permissions and object access to match the job.
+
+The generated [OpenAPI 3.1 document](management-openapi.json) describes all
+REST request parameters, required scopes, request bodies and generic
+response envelopes. Regenerate it with bin/management-openapi whenever the
+operation registry changes. Response fields are not yet fully typed in the
+OpenAPI document.
+
+## Release boundaries
+
+Non-HTTP network checks run centrally; distributed network checks,
+separate XMPP connection and virtual-host names, XMPP server-to-server
+support, and local checks independent of Internet connectivity are deferred.
+Existing distributed HTTP probes and agent protocol are unchanged.
+Notification administration, credentials enrollment, user management,
+backup/restore and global/public-status configuration remain in the UI.
+Future scheduled maintenance is not included. Do not treat unverified
+GUI client compatibility as tested.
 
 ## Inventory management
 
