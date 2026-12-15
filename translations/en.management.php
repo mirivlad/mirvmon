@@ -41,4 +41,6 @@ return [
     'management.scope.websites:write' => 'Create and edit websites and endpoints',
     'management.scope.websites:delete' => 'Delete websites and endpoints',
     'management.scope.checks:execute' => 'Queue manual website checks',
+    'management.scope.probes:read' => 'Read probe configuration and eligible agents',
+    'management.scope.probes:write' => 'Configure probe assignments and enable or disable agents as probes',
 ];

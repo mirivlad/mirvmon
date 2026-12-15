@@ -55,6 +55,11 @@ final class InventoryOperations
             'critical_total_ms'=>['type'=>['integer','null'],'minimum'=>1,'maximum'=>60000],
             'allow_self_signed'=>['type'=>'boolean'],'tls_expiry_enabled'=>['type'=>'boolean']];
         return [
+            'list_probe_agents' => $siteRead('probes:read',$sitePage,[]),
+            'get_website_probe_config' => $siteRead('probes:read',['id'=>$id],['id']),
+            'update_website_probe_config' => $siteWrite('probes:write',['id'=>$id,'agent_ids'=>['type'=>'array','items'=>$id,'maxItems'=>100],
+                'quorum'=>['type'=>'integer','minimum'=>1,'maximum'=>101]]+$key,['id','agent_ids','quorum','request_key']),
+            'set_agent_probe_enabled' => $write('probes:write',['id'=>$id,'enabled'=>['type'=>'boolean']]+$confirmed+$key,['id','enabled','confirmed','request_key']),
             'create_website' => $siteWrite('websites:write',$site+$endpoint+$key,['name','url','request_key']),
             'update_website' => $siteWrite('websites:write',['id'=>$id]+$site+$key,['id','request_key']),
             'delete_website' => $siteWrite('websites:delete',['id'=>$id]+$confirmed+$key,['id','confirmed','request_key']),
@@ -118,7 +123,7 @@ final class InventoryOperations
             $type = match (true) {is_int($value) => 'integer', is_float($value) => 'number', is_array($value) && array_is_list($value) => 'array', is_string($value) => 'string', is_bool($value) => 'boolean', $value === null => 'null', default => 'invalid'};
             if ((!in_array($type, $types, true) && !($type === 'integer' && in_array('number',$types,true)))
                 || (is_float($value) && !is_finite($value))
-                || (is_array($value) && (count($value) > ($schema['maxItems'] ?? 0) || array_filter($value,static fn(mixed $v):bool => !is_string($v) || trim($v)==='' || strlen($v)>255 || str_contains($v,"\0")) !== []))
+                || (is_array($value) && (count($value) > ($schema['maxItems'] ?? 0) || array_filter($value,static fn(mixed $v):bool => ($schema['items']['type'] ?? null) === 'integer' ? !is_int($v) || $v < 1 : !is_string($v) || trim($v)==='' || strlen($v)>255 || str_contains($v,"\0")) !== []))
                 || (is_int($value) && ($value < ($schema['minimum'] ?? PHP_INT_MIN) || $value > ($schema['maximum'] ?? PHP_INT_MAX)))
                 || (is_string($value) && (strlen($value) < ($schema['minLength'] ?? 0) || strlen($value) > ($schema['maxLength'] ?? 10000)
                     || (isset($schema['pattern']) && preg_match('~'.$schema['pattern'].'~D', $value) !== 1)))

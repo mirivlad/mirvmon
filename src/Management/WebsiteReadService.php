@@ -19,6 +19,32 @@ final class WebsiteReadService
         $id = (int)($input['id'] ?? 0);
         $after = (int)($input['after'] ?? 0);
         $limit = (int)($input['limit'] ?? 50);
+        if ($operation === 'list_probe_agents') {
+            $params = ['after'=>$after];
+            $filter = '';
+            if ($principal->serverIds !== null) {
+                $filter = ' AND s.id IN (SELECT CAST(value AS bigint) FROM jsonb_array_elements_text(CAST(:allowed AS jsonb)))';
+                $params['allowed'] = json_encode($principal->serverIds,JSON_THROW_ON_ERROR);
+            }
+            $stmt = $this->pdo->prepare("SELECT s.id,s.name FROM servers s JOIN agent_configs c ON c.server_id=s.id
+                WHERE s.id>:after AND s.is_active=TRUE AND c.enabled=TRUE AND c.website_probe_enabled=TRUE
+                AND jsonb_exists(s.agent_capabilities,'website_probe_v1')".$filter.' ORDER BY s.id LIMIT '.$limit);
+            $stmt->execute($params);
+            return $this->page($stmt->fetchAll(PDO::FETCH_ASSOC),$limit);
+        }
+        if ($operation === 'get_website_probe_config') {
+            $stmt = $this->pdo->prepare('SELECT central_probe_enabled,probe_quorum FROM websites WHERE id=:id');
+            $stmt->execute(['id'=>$id]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($row)) {
+                throw new OperationException(404,'Resource not found.');
+            }
+            $stmt = $this->pdo->prepare('SELECT server_id FROM website_probe_agents WHERE website_id=:id ORDER BY server_id');
+            $stmt->execute(['id'=>$id]);
+            $all = array_map('intval',$stmt->fetchAll(PDO::FETCH_COLUMN));
+            $allowed = array_values(array_filter($all,$principal->allowsServer(...)));
+            return ['id'=>$id,...$row,'agent_ids'=>$allowed,'partial'=>count($allowed)!==count($all)];
+        }
         if ($operation === 'get_website') {
             $stmt = $this->pdo->prepare($this->siteSelect().' WHERE w.id=:id');
             $stmt->execute(['id'=>$id]);

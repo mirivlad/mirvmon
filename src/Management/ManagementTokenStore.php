@@ -11,7 +11,7 @@ use PDO;
 final class ManagementTokenStore
 {
     public const PREFIX = 'mvm_';
-    public const SCOPES = ['servers:read', 'servers:write', 'servers:delete', 'groups:read', 'groups:write', 'groups:delete', 'diagnostics:read', 'agents:read', 'agents:configure', 'agents:update', 'thresholds:write', 'websites:read', 'certificates:read', 'websites:write', 'websites:delete', 'checks:execute'];
+    public const SCOPES = ['servers:read', 'servers:write', 'servers:delete', 'groups:read', 'groups:write', 'groups:delete', 'diagnostics:read', 'agents:read', 'agents:configure', 'agents:update', 'thresholds:write', 'websites:read', 'certificates:read', 'websites:write', 'websites:delete', 'checks:execute', 'probes:read', 'probes:write'];
 
     public function __construct(private readonly PDO $pdo)
     {

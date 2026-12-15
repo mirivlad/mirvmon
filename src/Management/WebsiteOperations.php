@@ -43,6 +43,16 @@ final class WebsiteOperations
             throw new OperationException(404,'Resource not found.');
         }
         switch ($operation) {
+            case 'update_website_probe_config':
+                $this->checkProbeAccess($principal,$site);
+                $agents = $input['agent_ids'] ?? $site['probe_agent_ids'];
+                foreach ($agents as $agentId) {
+                    if (!$principal->allowsServer($agentId)) {
+                        throw new OperationException(403,'Probe is outside token access.');
+                    }
+                }
+                $this->websites->updateProbeConfig($id,['agent_ids'=>$agents,'quorum'=>$input['quorum'] ?? $site['probe_quorum']]);
+                return (new WebsiteReadService($this->pdo))->read($principal,'get_website_probe_config',['id'=>$id]);
             case 'update_website':
                 if ($input === []) {
                     throw new OperationException(400,'No changes supplied.');

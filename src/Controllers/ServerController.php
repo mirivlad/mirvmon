@@ -396,51 +396,11 @@ final class ServerController
             return $this->jsonResponse($response, ['error' => 'invalid_enabled'], 422);
         }
 
-        $statement = $this->pdo->prepare(
-            "SELECT
-                jsonb_exists(COALESCE(servers.agent_capabilities, '[]'::jsonb), 'website_probe_v1') AS capable,
-                COALESCE(agent_configs.website_probe_enabled, FALSE) AS enabled
-             FROM servers
-             LEFT JOIN agent_configs ON agent_configs.server_id = servers.id
-             WHERE servers.id = :server_id"
-        );
-        $statement->execute(['server_id' => $serverId]);
-        $server = $statement->fetch();
-        if (!is_array($server)) {
-            return $this->jsonResponse($response, ['error' => 'not_found'], 404);
+        try {
+            return $this->jsonResponse($response,(new \App\Services\AgentSettingsService($this->pdo))->toggleWebsiteProbe($serverId,$enabled));
+        } catch (InvalidArgumentException $e) {
+            return $this->jsonResponse($response,['error'=>$e->getMessage()],$e->getMessage()==='not_found' ? 404 : 409);
         }
-        if ($enabled && !$this->databaseBool($server['capable'] ?? false)) {
-            return $this->jsonResponse($response, ['error' => 'probe_not_supported'], 409);
-        }
-
-        $update = $this->pdo->prepare(
-            'UPDATE agent_configs
-             SET website_probe_enabled = :enabled,
-                 updated_at = CURRENT_TIMESTAMP
-             WHERE server_id = :server_id'
-        );
-        $update->execute([
-            'server_id' => $serverId,
-            'enabled' => $enabled ? 1 : 0,
-        ]);
-        if ($update->rowCount() === 0) {
-            return $this->jsonResponse($response, ['error' => 'agent_not_configured'], 409);
-        }
-
-        $removedAssignments = 0;
-        if (!$enabled) {
-            $count = $this->pdo->prepare(
-                'SELECT count(*) FROM website_probe_agents WHERE server_id = :server_id'
-            );
-            $count->execute(['server_id' => $serverId]);
-            $removedAssignments = (int) $count->fetchColumn();
-            $this->detachWebsiteProbeAssignments($serverId);
-        }
-
-        return $this->jsonResponse($response, [
-            'enabled' => $enabled,
-            'removed_assignments' => $removedAssignments,
-        ]);
     }
 
     /** @return list<array<string, mixed>> */

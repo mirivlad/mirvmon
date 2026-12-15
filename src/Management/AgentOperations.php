@@ -24,7 +24,19 @@ final class AgentOperations
         $settings = new AgentSettingsService($this->pdo);
         $repo = new ServerRepository($this->pdo);
         switch ($operation) {
+            case 'set_agent_probe_enabled':
+                if (!$input['enabled']) {
+                    $this->checkAssignedSites($principal,$id);
+                }
+                try {
+                    return ['id'=>$id,...$settings->toggleWebsiteProbe($id,(bool)$input['enabled'])];
+                } catch (InvalidArgumentException $e) {
+                    throw new OperationException(409,$e->getMessage());
+                }
             case 'update_agent_config':
+                if (($input['enabled'] ?? true) === false) {
+                    $this->checkAssignedSites($principal,$id);
+                }
                 if ($input === []) {
                     throw new OperationException(400,'No changes supplied.');
                 }
@@ -77,6 +89,20 @@ final class AgentOperations
                 return ['id'=>$id,'command_id'=>$command['id'],'target_version'=>$command['target_version'],'state'=>$command['state']];
             default:
                 throw new OperationException(404,'Operation not found.');
+        }
+    }
+
+    private function checkAssignedSites(ManagementPrincipal $principal,int $id): void
+    {
+        if ($principal->websiteIds === null) {
+            return;
+        }
+        $stmt = $this->pdo->prepare('SELECT website_id FROM website_probe_agents WHERE server_id=:id');
+        $stmt->execute(['id'=>$id]);
+        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $websiteId) {
+            if (!$principal->allowsWebsite((int)$websiteId)) {
+                throw new OperationException(403,'Probe is assigned to a website outside token access.');
+            }
         }
     }
 

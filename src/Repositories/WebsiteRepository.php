@@ -858,6 +858,15 @@ final class WebsiteRepository
         ];
     }
 
+    /** @param array{agent_ids:mixed,quorum:mixed} $config */
+    public function updateProbeConfig(int $websiteId, array $config): void
+    {
+        $this->transaction(function () use ($websiteId,$config): void {
+            $this->lockWebsite($websiteId);
+            $this->saveProbeConfig($websiteId,$this->normalizeProbeConfig($config));
+        });
+    }
+
     /** @param array{agent_ids:list<int>,quorum:int} $config */
     private function saveProbeConfig(int $websiteId, array $config): void
     {

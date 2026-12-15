@@ -25,7 +25,7 @@ call browser routes via a fabricated session or bypass business validation.
 Mutations require audit, idempotency, confirmation for destructive actions,
 and appropriate object authorization. Do not expose agent tokens, installer
 credentials, passwords, process arguments by default, arbitrary execution or
-unrestricted network probes. Preserve existing SSRF controls. REST errors use
+arbitrary ad-hoc network requests outside configured monitoring. Private and local addresses are valid targets. REST errors use
 the existing error envelope; MCP will use JSON-RPC and scoped discovery.
 Production continues to use app and db only.
 
@@ -68,8 +68,7 @@ and the SDK's modern protocol path has not yet been verified.
 
 ## Outstanding before a production release
 
-Complete operational coverage, remaining server configuration, distributed probe management, and client acceptance,
-OpenAPI, network probe types, and client and browser acceptance testing.
+Complete operational coverage, remaining server and endpoint configuration, OpenAPI, network probe types, and client and browser acceptance testing.
 This is a development branch, not a supported release.
 
 ## Inventory management
@@ -102,7 +101,7 @@ Group operations and server creation require unrestricted server access.
 Restricted server tokens may update or delete their own listed IDs, but may
 not move a server to another group. Read and write/delete scopes are separate.
 
-Agent settings, monitored services, thresholds and agent updates are documented below. Notification settings and distributed probe settings are still outstanding.
+Agent settings, monitored services, thresholds and agent updates are documented below. Notification settings are still outstanding; distributed probe settings are documented below.
 
 ## Server diagnostics
 
@@ -222,3 +221,25 @@ explicitly clear stored authentication and headers with clear_credentials=true;
 entering new secrets is supported by the browser UI. Secret values are not
 included in responses, audit or replay records. Tests use synthetic internal
 addresses and only enqueue jobs; they do not contact production services.
+
+## Distributed probe management
+
+| Method/path under /api/v1/management | MCP tool | Scope |
+| --- | --- | --- |
+| GET /probes | list_probe_agents | probes:read |
+| GET /websites/{id}/probes | get_website_probe_config | probes:read |
+| PUT /websites/{id}/probes | update_website_probe_config | probes:write |
+| PATCH /servers/{id}/agent/probe | set_agent_probe_enabled | probes:write |
+
+The assignment update takes agent_ids (integer IDs, up to 100), quorum,
+and request_key. The central probe remains enabled, and the quorum cannot
+exceed the selected number of probes including the central one. The
+existing repository validates agent capability and enabled state. The list
+of eligible agents is scoped to the token's servers; assignment reads
+indicate partial results if some assigned agents are outside scope.
+A token cannot replace assignments involving servers outside its scope.
+Agent probe toggling requires enabled, confirmed=true and request_key;
+disabling detaches assignments and adjusts quorum using the shared UI
+service. Disabling an agent or its probe must not affect websites outside
+the token's website scope. These are configuration changes, not arbitrary
+remote command execution.

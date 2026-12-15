@@ -63,6 +63,48 @@ final class AgentSettingsService
         }
     }
 
+    /** @return array{enabled:bool,removed_assignments:int} */
+    public function toggleWebsiteProbe(int $id,bool $enabled): array
+    {
+        $owns = !$this->pdo->inTransaction();
+        if ($owns) {
+            $this->pdo->beginTransaction();
+        }
+        try {
+            $stmt = $this->pdo->prepare("SELECT jsonb_exists(COALESCE(agent_capabilities,'[]'::jsonb),'website_probe_v1')
+                FROM servers WHERE id=:id FOR UPDATE");
+            $stmt->execute(['id'=>$id]);
+            $row = $stmt->fetch(PDO::FETCH_NUM);
+            if (!is_array($row)) {
+                throw new InvalidArgumentException('not_found');
+            }
+            if ($enabled && !in_array($row[0],[true,1,'1','t','true'],true)) {
+                throw new InvalidArgumentException('probe_not_supported');
+            }
+            $update = $this->pdo->prepare('UPDATE agent_configs SET website_probe_enabled=:enabled,updated_at=CURRENT_TIMESTAMP WHERE server_id=:id');
+            $update->execute(['id'=>$id,'enabled'=>$enabled ? 1 : 0]);
+            if ($update->rowCount() === 0) {
+                throw new InvalidArgumentException('agent_not_configured');
+            }
+            $removed = 0;
+            if (!$enabled) {
+                $count = $this->pdo->prepare('SELECT count(*) FROM website_probe_agents WHERE server_id=:id');
+                $count->execute(['id'=>$id]);
+                $removed = (int)$count->fetchColumn();
+                (new InventoryService($this->pdo))->detachWebsiteProbeAssignments($id);
+            }
+            if ($owns) {
+                $this->pdo->commit();
+            }
+            return ['enabled'=>$enabled,'removed_assignments'=>$removed];
+        } catch (Throwable $e) {
+            if ($owns && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
     /** @return array{interval_seconds:int,enabled:bool,website_probe_enabled:bool,monitor_services:list<string>} */
     public function get(int $id): array
     {

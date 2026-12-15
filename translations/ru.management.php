@@ -41,4 +41,6 @@ return [
     'management.scope.websites:write' => 'Создание и изменение сайтов и адресов',
     'management.scope.websites:delete' => 'Удаление сайтов и адресов',
     'management.scope.checks:execute' => 'Запуск внеочередных проверок сайтов',
+    'management.scope.probes:read' => 'Чтение настроек и списка агентов проверки',
+    'management.scope.probes:write' => 'Настройка точек проверки и включение или отключение агентов проверки',
 ];

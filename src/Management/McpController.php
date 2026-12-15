@@ -104,6 +104,10 @@ final class McpController
                     'get_processes' => 'Read the latest process snapshot, excluding command lines.',
                     'get_agent_config' => 'Read agent configuration without credentials.',
                     'get_agent_status' => 'Read agent version and last contact information.',
+                    'list_probe_agents' => 'List eligible remote website probes within server scope.',
+                    'get_website_probe_config' => 'Read website probe assignments and quorum.',
+                    'update_website_probe_config' => 'Replace selected remote probes and quorum for a website; central probe remains enabled.',
+                    'set_agent_probe_enabled' => 'Enable or disable the agent as a website probe; disabling detaches assignments. Requires confirmation.',
                     'create_website' => 'Create a website and primary HTTP/HTTPS check. Internal hosts and nonstandard ports are supported.',
                     'update_website' => 'Patch site metadata, domain and certificate thresholds; omitted fields stay unchanged.',
                     'delete_website' => 'Permanently remove a website and its monitoring history. Requires confirmation.',
@@ -128,7 +132,7 @@ final class McpController
                     'list_metric_thresholds' => 'List explicitly configured metric thresholds.',
                     default => 'Read monitoring information.',
                 },
-                annotations: new ToolAnnotations(readOnlyHint: !$definition['write'], destructiveHint: str_starts_with($name,'delete_') || in_array($name,['remove_monitored_service','update_agent','update_agent_config','pause_website','update_endpoint'],true), idempotentHint: true, openWorldHint: in_array($name,['create_website','create_endpoint','update_endpoint','resume_website','run_website_check'],true)),
+                annotations: new ToolAnnotations(readOnlyHint: !$definition['write'], destructiveHint: str_starts_with($name,'delete_') || in_array($name,['remove_monitored_service','update_agent','update_agent_config','pause_website','update_endpoint','set_agent_probe_enabled','update_website_probe_config'],true), idempotentHint: true, openWorldHint: in_array($name,['create_website','create_endpoint','update_endpoint','resume_website','run_website_check','update_website_probe_config','set_agent_probe_enabled','update_agent'],true)),
                 inputSchema: ['type'=>'object','properties'=>$definition['properties'],'required'=>$definition['required'],'additionalProperties'=>false],
             );
         }
