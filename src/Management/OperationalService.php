@@ -10,6 +10,7 @@ use App\Repositories\NotificationOutboxRepository;
 use App\Repositories\ObservationRepository;
 use App\Services\ManualIncidentResolution;
 use PDO;
+use DateTimeImmutable;
 
 final class OperationalService
 {
@@ -30,6 +31,29 @@ final class OperationalService
             $stmt = $this->pdo->prepare('SELECT username FROM users WHERE id=:id');
             $stmt->execute(['id'=>$principal->userId]);
             $username = (string)$stmt->fetchColumn();
+        }
+        if ($operation === 'send_notification') {
+            $title = trim((string)$input['title']);
+            $message = trim((string)$input['message']);
+            if ($title === '' || $message === '' || preg_match('/[\x00-\x1f\x7f]/', $title) === 1 || str_contains($message,"\0")) {
+                throw new OperationException(400,'Invalid notification text.');
+            }
+            $count = (new NotificationOutboxRepository($this->pdo))->enqueueSystemConfigured(
+                'management_message',
+                ['title'=>$title,'message'=>$message,'sender'=>$username,'event_time'=>(new DateTimeImmutable())->format(DATE_ATOM)],
+                'management:'.bin2hex(random_bytes(16)),
+                ($input['channel'] ?? 'all') === 'all' ? null : (string)$input['channel']
+            );
+            if ($count === 0) {
+                throw new OperationException(409,'No enabled notification destinations for this channel.');
+            }
+            return ['id'=>$principal->tokenId,'queued'=>$count,'channel'=>$input['channel'] ?? 'all'];
+        }
+        if ($operation === 'get_overview' || $operation === 'get_reliability_report') {
+            $reports = new InfrastructureReadService($this->pdo);
+            return $operation === 'get_overview'
+                ? $reports->overview($principal)
+                : $reports->reliability($principal,(string)($input['period'] ?? '7'),(string)($input['source_type'] ?? 'server'),$offset,$limit);
         }
         if ($operation === 'list_incidents') {
             $filters = [];

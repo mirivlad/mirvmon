@@ -50,7 +50,7 @@ final class ChimePortTransport
 
         $payload = is_array($job['payload'] ?? null) ? $job['payload'] : [];
         $recovered = str_ends_with($eventType, '_recovered') || $eventType === 'alert_resolved';
-        $priority = $recovered || $eventType === 'test'
+        $priority = $recovered || in_array($eventType, ['test','management_message'], true)
             ? 'normal'
             : (str_starts_with($eventType, 'offline_')
                 || str_starts_with($eventType, 'service_')
@@ -59,7 +59,7 @@ final class ChimePortTransport
         $channel = match (true) {
             str_starts_with($eventType, 'service_') => 'monitor/services',
             str_starts_with($eventType, 'website_') => 'monitor/websites',
-            $eventType === 'test', str_starts_with($eventType, 'connectivity_') => 'monitor/system',
+            in_array($eventType, ['test','management_message'], true), str_starts_with($eventType, 'connectivity_') => 'monitor/system',
             default => 'monitor/hosts',
         };
         // Optional single-channel routing configured in ChimePort by slug.

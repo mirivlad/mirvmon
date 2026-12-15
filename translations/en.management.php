@@ -49,4 +49,6 @@ return [
     'management.scope.observations:manage' => 'Manage observations',
     'management.scope.maintenance:read' => 'Read maintenance windows',
     'management.scope.maintenance:manage' => 'Start and cancel maintenance',
+    'management.scope.notifications:send' => 'Send messages through configured notification channels',
+    'management.scope.monitoring:read' => 'Read infrastructure overview and reliability reports',
 ];

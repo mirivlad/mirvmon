@@ -49,4 +49,6 @@ return [
     'management.scope.observations:manage' => 'Управление наблюдениями',
     'management.scope.maintenance:read' => 'Чтение окон обслуживания',
     'management.scope.maintenance:manage' => 'Запуск и отмена обслуживания',
+    'management.scope.notifications:send' => 'Отправка сообщений через настроенные каналы',
+    'management.scope.monitoring:read' => 'Чтение сводки инфраструктуры и отчётов о надёжности',
 ];

@@ -15,7 +15,7 @@ This development contract covers inventory writes, agent management and read-onl
 | Sites, endpoints, settings, pause/resume/check, TLS | site read/write/delete and queue-backed checks | websites:read/write/delete, checks:execute |
 | Alerts, observations and assessments | existing lifecycle actions, distinguish operator resolution from recovery | incidents:manage, observations:manage |
 | Server/site maintenance | start/cancel; no suppression of data collection | maintenance:manage |
-| Notifications, queue, recipients | sanitized settings and typed test/retry actions | notifications:read/manage |
+| Notifications | Send messages via already configured channels; configuration and queue administration are outside the current API scope | notifications:send |
 | Public status settings, defaults, connectivity | explicit administrative scopes; no credential disclosure | settings:manage |
 | Users, backup/restore, audit retention | separate privileged workflows; no general MCP exposure by default | deferred |
 
@@ -101,7 +101,7 @@ Group operations and server creation require unrestricted server access.
 Restricted server tokens may update or delete their own listed IDs, but may
 not move a server to another group. Read and write/delete scopes are separate.
 
-Agent settings, monitored services, thresholds and agent updates are documented below. Notification settings are still outstanding; distributed probe settings are documented below.
+Agent settings, monitored services, thresholds and agent updates are documented below. Notification configuration stays in the browser UI by design; distributed probe settings are documented below.
 
 ## Server diagnostics
 
@@ -292,3 +292,36 @@ All reads enforce independent server and website scopes before pagination;
 writes verify ownership of the affected object. The existing idempotency
 and audit transaction covers all mutations. Read-only credentials cannot
 resolve incidents, change observation decisions or start maintenance.
+
+
+## Notifications and infrastructure reports
+
+| Method/path under /api/v1/management | MCP tool | Scope |
+| --- | --- | --- |
+| POST /notifications/send | send_notification | notifications:send |
+| GET /overview | get_overview | monitoring:read |
+| GET /reliability | get_reliability_report | monitoring:read |
+
+send_notification accepts title (up to 180 bytes), message (up to 3000
+bytes), request_key and optional channel (all, email, telegram, chimeport;
+default all). This is an explicit manual system message, independent of
+incident notification rules and object maintenance windows. The worker
+uses already configured global destinations. ChimePort uses its configured
+channel override, otherwise monitor/system, with normal priority.
+The response reports jobs queued, not successful delivery. If no enabled
+destination matches, the operation returns 409. Repeating an identical
+request with the same token and key does not enqueue duplicates. This scope
+grants manual sending to configured global destinations independently of
+server/website object access; no credentials, arbitrary recipients or
+channel configuration are exposed. No queue administration is added.
+
+get_overview counts servers by current UI-compatible status, separates
+disabled servers and paused websites, and counts unresolved alerts within
+the token's object scope. get_reliability_report uses the existing report
+calculator for period=7 or 30 (string), source_type=server or website
+(default server), and limit/offset pagination. It returns availability,
+sample coverage, reportable status and incident statistics. Report results
+are filtered to authorized objects before pagination; the current report
+calculation still processes the installation's data internally.
+MCP tools/list is paginated by the SDK; follow nextCursor to enumerate
+all available tools.

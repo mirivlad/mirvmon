@@ -61,6 +61,13 @@ final class InventoryOperations
         $recurrence = ['id'=>$id,'recurrence_count'=>$id];
         $maintenanceSource = ['source_type'=>$sourceType,'source_id'=>$id];
         return [
+            'send_notification' => $ops('notifications:send',true,[
+                'title'=>['type'=>'string','minLength'=>1,'maxLength'=>180],
+                'message'=>['type'=>'string','minLength'=>1,'maxLength'=>3000],
+                'channel'=>['type'=>'string','pattern'=>'^(all|email|telegram|chimeport)$']]+$key,['title','message','request_key']),
+            'get_overview' => $ops('monitoring:read',false,[],[]),
+            'get_reliability_report' => $ops('monitoring:read',false,$incidentPage+['source_type'=>$sourceType,
+                'period'=>['type'=>'string','pattern'=>'^(7|30)$']],[]),
             'list_incidents' => $ops('incidents:read',false,$incidentPage+['source_type'=>$sourceType,'server_id'=>$id,'website_id'=>$id,
                 'view'=>['type'=>'string','pattern'=>'^(active|history)$'],'severity'=>['type'=>'string','pattern'=>'^(warning|critical)$']],[]),
             'get_incident' => $ops('incidents:read',false,['id'=>$id],['id']),
@@ -204,7 +211,7 @@ final class InventoryOperations
                 $username->execute(['id'=>$principal->userId]);
                 (new AuditLogRepository($this->pdo))->append($principal->userId, (string) $username->fetchColumn(), 'admin',
                     'management.' . $operation, match ($definition['resource'] ?? 'server') {
-                        'website'=>'website', 'operational'=>str_contains($operation,'observation') ? 'observation' : (str_contains($operation,'incident') ? 'alert' : (string)($result['source_type'] ?? 'maintenance')),
+                        'website'=>'website', 'operational'=>$operation === 'send_notification' ? 'management_token' : (str_contains($operation,'observation') ? 'observation' : (str_contains($operation,'incident') ? 'alert' : (string)($result['source_type'] ?? 'maintenance'))),
                         default=>str_ends_with($operation,'_group') ? 'group' : 'server',
                     },
                     (string) $result['id'], null, $operation, ['credential_id'=>$principal->tokenId]);

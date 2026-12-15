@@ -104,6 +104,9 @@ final class McpController
                     'get_processes' => 'Read the latest process snapshot, excluding command lines.',
                     'get_agent_config' => 'Read agent configuration without credentials.',
                     'get_agent_status' => 'Read agent version and last contact information.',
+                    'send_notification' => 'Queue a text notification to already configured global destinations. Optionally select email, telegram or chimeport. Does not change settings or recipients.',
+                    'get_overview' => 'Read scoped counts of server and website status and active alerts.',
+                    'get_reliability_report' => 'Read a scoped 7- or 30-day reliability report with coverage, availability and incident statistics.',
                     'list_incidents' => 'List active issues or incident history, including real offline availability states. Only alert records have resolvable IDs.',
                     'get_incident' => 'Read a recorded alert by its alert ID.',
                     'resolve_incident' => 'Manually resolve a recorded alert, not the underlying availability state. Requires confirmation.',
@@ -144,7 +147,7 @@ final class McpController
                     'list_metric_thresholds' => 'List explicitly configured metric thresholds.',
                     default => 'Read monitoring information.',
                 },
-                annotations: new ToolAnnotations(readOnlyHint: !$definition['write'], destructiveHint: str_starts_with($name,'delete_') || in_array($name,['remove_monitored_service','update_agent','update_agent_config','pause_website','update_endpoint','set_agent_probe_enabled','update_website_probe_config','resolve_incident','accept_observation_as_normal','start_maintenance'],true), idempotentHint: true, openWorldHint: in_array($name,['create_website','create_endpoint','update_endpoint','resume_website','run_website_check','update_website_probe_config','set_agent_probe_enabled','update_agent'],true)),
+                annotations: new ToolAnnotations(readOnlyHint: !$definition['write'], destructiveHint: str_starts_with($name,'delete_') || in_array($name,['remove_monitored_service','update_agent','update_agent_config','pause_website','update_endpoint','set_agent_probe_enabled','update_website_probe_config','resolve_incident','accept_observation_as_normal','start_maintenance'],true), idempotentHint: true, openWorldHint: in_array($name,['create_website','create_endpoint','update_endpoint','resume_website','run_website_check','update_website_probe_config','set_agent_probe_enabled','update_agent','send_notification'],true)),
                 inputSchema: ['type'=>'object','properties'=>$definition['properties'],'required'=>$definition['required'],'additionalProperties'=>false],
             );
         }
