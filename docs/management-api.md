@@ -243,3 +243,52 @@ disabling detaches assignments and adjusts quorum using the shared UI
 service. Disabling an agent or its probe must not affect websites outside
 the token's website scope. These are configuration changes, not arbitrary
 remote command execution.
+
+
+## Operational workflows
+
+| Method/path under /api/v1/management | MCP tool | Scope |
+| --- | --- | --- |
+| GET /incidents | list_incidents | incidents:read |
+| GET /incidents/{id} | get_incident | incidents:read |
+| POST /incidents/{id}/resolve | resolve_incident | incidents:manage |
+| GET /observations | list_observations | observations:read |
+| GET /observations/{id} | get_observation | observations:read |
+| POST /observations/{id}/handle | handle_observation | observations:manage |
+| POST /observations/{id}/accept-normal | accept_observation_as_normal | observations:manage |
+| POST /observations/{id}/reset-normal | reset_observation_normal | observations:manage |
+| POST /observations/{id}/assess | assess_observation | observations:manage |
+| GET /maintenance | list_maintenance_windows | maintenance:read |
+| POST /maintenance/start | start_maintenance | maintenance:manage |
+| POST /maintenance/cancel | cancel_maintenance | maintenance:manage |
+
+Incident lists use the UI's incident repository, including availability-only
+outages, with view=active or history, optional source_type, server_id,
+website_id and severity, and bounded limit/offset (up to 100 per page).
+Only records with source=alert have resolvable alert IDs: id in the active
+view and source_id in history. Availability-only outages are actual observed
+state and cannot be manually resolved as alerts. Resolving a record requires
+confirmed=true and request_key and invokes the shared UI manual-resolution
+service, including the existing configured server resolution notification.
+It does not set the server or website to healthy.
+
+Observation lists use view=active, history or normal, optional server_id
+and cursor pagination (after, limit). Observation writes require the current
+recurrence_count and request_key. A stale recurrence returns 409. Accepting
+an anomaly as normal additionally requires confirmed=true. Assessment
+outcomes are actionable, normal, intervention, uncertain and clear.
+Assessment is distinct from accepting an anomaly as normal.
+
+Maintenance starts immediately, matching the current UI. Use source_type
+(server or website), source_id, duration_minutes (1 to 10080),
+optional reason, confirmed=true and request_key. Cancelling ends all active
+windows for the specified source; use source_type, source_id and request_key.
+Maintenance keeps incident collection active and suppresses notifications
+according to existing application policy. Lists support view=active or all,
+server_id, website_id, after and limit. Future scheduled windows and editing
+individual windows are not implemented in the existing UI or this API.
+
+All reads enforce independent server and website scopes before pagination;
+writes verify ownership of the affected object. The existing idempotency
+and audit transaction covers all mutations. Read-only credentials cannot
+resolve incidents, change observation decisions or start maintenance.

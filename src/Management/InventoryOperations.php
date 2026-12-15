@@ -54,7 +54,27 @@ final class InventoryOperations
             'warning_total_ms'=>['type'=>['integer','null'],'minimum'=>1,'maximum'=>60000],
             'critical_total_ms'=>['type'=>['integer','null'],'minimum'=>1,'maximum'=>60000],
             'allow_self_signed'=>['type'=>'boolean'],'tls_expiry_enabled'=>['type'=>'boolean']];
+        $ops = static fn(string $scope,bool $write,array $properties,array $required): array => [
+            'scope'=>$scope,'global'=>false,'write'=>$write,'properties'=>$properties,'required'=>$required,'resource'=>'operational'];
+        $sourceType = ['type'=>'string','pattern'=>'^(server|website)$'];
+        $incidentPage = ['limit'=>$page['limit'],'offset'=>['type'=>'integer','minimum'=>0,'maximum'=>100000]];
+        $recurrence = ['id'=>$id,'recurrence_count'=>$id];
+        $maintenanceSource = ['source_type'=>$sourceType,'source_id'=>$id];
         return [
+            'list_incidents' => $ops('incidents:read',false,$incidentPage+['source_type'=>$sourceType,'server_id'=>$id,'website_id'=>$id,
+                'view'=>['type'=>'string','pattern'=>'^(active|history)$'],'severity'=>['type'=>'string','pattern'=>'^(warning|critical)$']],[]),
+            'get_incident' => $ops('incidents:read',false,['id'=>$id],['id']),
+            'resolve_incident' => $ops('incidents:manage',true,['id'=>$id]+$confirmed+$key,['id','confirmed','request_key']),
+            'list_observations' => $ops('observations:read',false,$sitePage+['server_id'=>$id,'view'=>['type'=>'string','pattern'=>'^(active|history|normal)$']],[]),
+            'get_observation' => $ops('observations:read',false,['id'=>$id],['id']),
+            'handle_observation' => $ops('observations:manage',true,$recurrence+$key,['id','recurrence_count','request_key']),
+            'accept_observation_as_normal' => $ops('observations:manage',true,$recurrence+$confirmed+$key,['id','recurrence_count','confirmed','request_key']),
+            'reset_observation_normal' => $ops('observations:manage',true,$recurrence+$key,['id','recurrence_count','request_key']),
+            'assess_observation' => $ops('observations:manage',true,$recurrence+['outcome'=>['type'=>'string','pattern'=>'^(actionable|normal|intervention|uncertain|clear)$']]+$key,['id','recurrence_count','outcome','request_key']),
+            'list_maintenance_windows' => $ops('maintenance:read',false,$sitePage+['server_id'=>$id,'website_id'=>$id,'view'=>['type'=>'string','pattern'=>'^(active|all)$']],[]),
+            'start_maintenance' => $ops('maintenance:manage',true,$maintenanceSource+['duration_minutes'=>['type'=>'integer','minimum'=>1,'maximum'=>10080],
+                'reason'=>['type'=>'string','maxLength'=>255]]+$confirmed+$key,['source_type','source_id','duration_minutes','confirmed','request_key']),
+            'cancel_maintenance' => $ops('maintenance:manage',true,$maintenanceSource+$key,['source_type','source_id','request_key']),
             'list_probe_agents' => $siteRead('probes:read',$sitePage,[]),
             'get_website_probe_config' => $siteRead('probes:read',['id'=>$id],['id']),
             'update_website_probe_config' => $siteWrite('probes:write',['id'=>$id,'agent_ids'=>['type'=>'array','items'=>$id,'maxItems'=>100],
@@ -131,7 +151,7 @@ final class InventoryOperations
                 throw new OperationException(400, 'Invalid field: ' . $field);
             }
         }
-        if (!$definition['global'] && isset($input['id'])) {
+        if (!$definition['global'] && isset($input['id']) && ($definition['resource'] ?? 'server') !== 'operational') {
             $allowed = ($definition['resource'] ?? 'server') === 'website'
                 ? $principal->allowsWebsite((int)$input['id'])
                 : $principal->allowsServer((int)$input['id']);
@@ -144,6 +164,9 @@ final class InventoryOperations
         }
         if (!$definition['write'] && ($definition['resource'] ?? 'server') === 'website') {
             return (new WebsiteReadService($this->pdo))->read($principal,$operation,$input);
+        }
+        if (!$definition['write'] && ($definition['resource'] ?? 'server') === 'operational') {
+            return (new OperationalService($this->pdo))->execute($principal,$operation,$input,false);
         }
         if (!$definition['write']) {
             return $this->read($operation, $input);
@@ -172,12 +195,18 @@ final class InventoryOperations
             if ($row['result'] !== null) {
                 $result = json_decode((string) $row['result'], true, 512, JSON_THROW_ON_ERROR);
             } else {
-                $result = ($definition['resource'] ?? 'server') === 'website'
-                    ? $this->websites->mutate($principal,$operation,$input) : $this->mutate($principal,$operation,$input);
+                $result = match ($definition['resource'] ?? 'server') {
+                    'website'=>$this->websites->mutate($principal,$operation,$input),
+                    'operational'=>(new OperationalService($this->pdo))->execute($principal,$operation,$input,true),
+                    default=>$this->mutate($principal,$operation,$input),
+                };
                 $username = $this->pdo->prepare('SELECT username FROM users WHERE id=:id');
                 $username->execute(['id'=>$principal->userId]);
                 (new AuditLogRepository($this->pdo))->append($principal->userId, (string) $username->fetchColumn(), 'admin',
-                    'management.' . $operation, ($definition['resource'] ?? 'server') === 'website' ? 'website' : (str_ends_with($operation,'_group') ? 'group' : 'server'),
+                    'management.' . $operation, match ($definition['resource'] ?? 'server') {
+                        'website'=>'website', 'operational'=>str_contains($operation,'observation') ? 'observation' : (str_contains($operation,'incident') ? 'alert' : (string)($result['source_type'] ?? 'maintenance')),
+                        default=>str_ends_with($operation,'_group') ? 'group' : 'server',
+                    },
                     (string) $result['id'], null, $operation, ['credential_id'=>$principal->tokenId]);
                 $this->pdo->prepare('UPDATE management_requests SET result=CAST(:result AS jsonb) WHERE token_id=:token AND request_key=:key')
                     ->execute(['result'=>json_encode($result,JSON_THROW_ON_ERROR),'token'=>$principal->tokenId,'key'=>$key]);

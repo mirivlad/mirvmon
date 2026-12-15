@@ -43,4 +43,10 @@ return [
     'management.scope.checks:execute' => 'Запуск внеочередных проверок сайтов',
     'management.scope.probes:read' => 'Чтение настроек и списка агентов проверки',
     'management.scope.probes:write' => 'Настройка точек проверки и включение или отключение агентов проверки',
+    'management.scope.incidents:read' => 'Чтение инцидентов',
+    'management.scope.incidents:manage' => 'Закрытие инцидентов',
+    'management.scope.observations:read' => 'Чтение наблюдений',
+    'management.scope.observations:manage' => 'Управление наблюдениями',
+    'management.scope.maintenance:read' => 'Чтение окон обслуживания',
+    'management.scope.maintenance:manage' => 'Запуск и отмена обслуживания',
 ];

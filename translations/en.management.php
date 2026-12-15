@@ -43,4 +43,10 @@ return [
     'management.scope.checks:execute' => 'Queue manual website checks',
     'management.scope.probes:read' => 'Read probe configuration and eligible agents',
     'management.scope.probes:write' => 'Configure probe assignments and enable or disable agents as probes',
+    'management.scope.incidents:read' => 'Read incidents',
+    'management.scope.incidents:manage' => 'Resolve alerts',
+    'management.scope.observations:read' => 'Read observations',
+    'management.scope.observations:manage' => 'Manage observations',
+    'management.scope.maintenance:read' => 'Read maintenance windows',
+    'management.scope.maintenance:manage' => 'Start and cancel maintenance',
 ];
