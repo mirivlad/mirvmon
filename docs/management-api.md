@@ -347,3 +347,22 @@ text or full URLs. Requests with new sensitive settings use a keyed
 request digest derived from the installation key, with no plaintext in
 the replay record or operation audit. As with other credentials, clients
 must protect their request history and use HTTPS.
+
+## Network probe transport (development)
+
+The existing certificate inspector now uses NetworkProbeTransport. It opens
+TCP connections, negotiates direct TLS or a fixed STARTTLS exchange for
+SMTP, IMAP, POP3 or XMPP client-to-server, and applies the existing
+certificate inspection policy. Internal addresses and nonstandard ports
+are supported. The parser bounds reply bytes and uses a monotonic deadline
+for protocol negotiation and TLS; operating-system DNS resolution may take
+longer than the configured connection timeout. No application authentication
+or caller-supplied protocol commands are sent. XMPP uses namespace-aware
+stream parsing, not matching arbitrary reply text. The current TLS
+validation uses DNS/IP certificate names; XMPP-specific SRV-ID/XMPPAddr and
+server-to-server negotiation are not yet implemented.
+
+This is the tested transport foundation for task #112. Configured non-HTTP
+targets, recurring scheduling, history, alerts, distributed agent support,
+and UI/API/MCP configuration are not yet exposed. Existing HTTP certificate
+inspection continues to work through the direct TLS path.

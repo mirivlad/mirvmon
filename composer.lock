@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ba6efb27df6dcbe64f42faacbbb5f28e",
+    "content-hash": "c7428d1129b94ea68b9bdac2e399fc38",
     "packages": [
         {
             "name": "doctrine/deprecations",
@@ -4194,9 +4194,11 @@
     "platform": {
         "php": "^8.5",
         "ext-curl": "*",
+        "ext-openssl": "*",
         "ext-pdo": "*",
         "ext-pdo_pgsql": "*",
-        "ext-sodium": "*"
+        "ext-sodium": "*",
+        "ext-xml": "*"
     },
     "platform-dev": {},
     "platform-overrides": {

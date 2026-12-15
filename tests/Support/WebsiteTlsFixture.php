@@ -14,7 +14,7 @@ final class WebsiteTlsFixture
     /** @var list<array<int, resource>> */
     private array $pipes = [];
 
-    public function start(string $certificate): int
+    public function start(string $certificate, string $protocol = 'tls'): int
     {
         $socket = stream_socket_server('tcp://127.0.0.1:0', $errorCode, $errorMessage);
         if ($socket === false) {
@@ -23,9 +23,13 @@ final class WebsiteTlsFixture
         $name = stream_socket_get_name($socket, false);
         fclose($socket);
         $port = (int) substr((string) $name, strrpos((string) $name, ':') + 1);
-        $script = dirname(__DIR__) . '/Fixtures/Websites/tls-server.php';
+        $script = dirname(__DIR__) . '/Fixtures/Websites/' . ($protocol === 'tls' ? 'tls-server.php' : 'starttls-server.php');
+        $command = [PHP_BINARY, $script, (string) $port, $certificate];
+        if ($protocol !== 'tls') {
+            $command[] = $protocol;
+        }
         $process = proc_open(
-            [PHP_BINARY, $script, (string) $port, $certificate],
+            $command,
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
             dirname(__DIR__, 2),

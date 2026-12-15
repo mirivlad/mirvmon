@@ -6,9 +6,11 @@
     "require": {
         "php": "^8.5",
         "ext-curl": "*",
+        "ext-openssl": "*",
         "ext-pdo": "*",
         "ext-pdo_pgsql": "*",
         "ext-sodium": "*",
+        "ext-xml": "*",
         "mcp/sdk": "^0.10",
         "slim/csrf": "^1.5",
         "slim/psr7": "^1.8",
