@@ -348,21 +348,52 @@ request digest derived from the installation key, with no plaintext in
 the replay record or operation audit. As with other credentials, clients
 must protect their request history and use HTTPS.
 
-## Network probe transport (development)
+## Network service monitoring
 
-The existing certificate inspector now uses NetworkProbeTransport. It opens
-TCP connections, negotiates direct TLS or a fixed STARTTLS exchange for
-SMTP, IMAP, POP3 or XMPP client-to-server, and applies the existing
-certificate inspection policy. Internal addresses and nonstandard ports
-are supported. The parser bounds reply bytes and uses a monotonic deadline
-for protocol negotiation and TLS; operating-system DNS resolution may take
-longer than the configured connection timeout. No application authentication
-or caller-supplied protocol commands are sent. XMPP uses namespace-aware
-stream parsing, not matching arbitrary reply text. The current TLS
-validation uses DNS/IP certificate names; XMPP-specific SRV-ID/XMPPAddr and
-server-to-server negotiation are not yet implemented.
+Network endpoints are managed with the existing create_website,
+create_endpoint, update_endpoint and delete_endpoint operations and the same
+REST paths. Enter one of the following URLs in the site form or the API:
 
-This is the tested transport foundation for task #112. Configured non-HTTP
-targets, recurring scheduling, history, alerts, distributed agent support,
-and UI/API/MCP configuration are not yet exposed. Existing HTTP certificate
-inspection continues to work through the direct TLS path.
+| URL scheme | Example |
+| --- | --- |
+| TCP connection | tcp://db.internal:5432 |
+| Direct TLS | tls://mail.internal:993 |
+| SMTP STARTTLS | smtp+starttls://mail.internal:587 |
+| IMAP STARTTLS | imap+starttls://mail.internal:143 |
+| POP3 STARTTLS | pop3+starttls://mail.internal:110 |
+| XMPP client STARTTLS | xmpp+starttls://chat.internal:5222 |
+
+The port must be explicit; no path, query, credentials or fragment is
+accepted for network URLs. Private addresses, localhost, IPv6 (bracketed),
+internal DNS names and nonstandard ports are supported. HTTP status and
+redirect options do not apply. HTTP authentication, headers and content
+assertions cannot be used with these endpoints.
+
+Availability checks reuse the website check queue, interval, timeout,
+sample history, response time thresholds, incident state machine, pause,
+manual checks and maintenance settings. Network endpoints have no HTTP
+status code. The worker performs only a TCP connection or a fixed
+pre-authentication TLS/STARTTLS negotiation and certificate validation.
+No application authentication or arbitrary commands are sent. The transport
+bounds reply bytes and uses a monotonic negotiation deadline; OS DNS
+resolution may take longer than the configured connection timeout.
+
+Set tls_expiry_enabled=true to schedule certificate expiry checks on TLS
+and STARTTLS endpoints. TLS targets are synchronized with the endpoint
+configuration. Expiry uses the parent website's tls_warning_days and
+tls_critical_days thresholds, and the standard notification channels and
+maintenance/cooldown policy. One open incident changes severity as the
+certificate crosses thresholds; delivery keys distinguish warning and
+critical notifications. The detail page shows certificate status, expiry
+and remaining days. list_certificates and list_website_endpoints include
+the protocol. Plain TCP does not have a TLS certificate.
+
+For this increment, all non-HTTP checks run on the central worker, not
+remote agents. They use central availability (quorum one), even in a site
+that also has distributed HTTP checks. Existing central-worker Internet
+connectivity gating is unchanged. XMPP currently uses client-to-server
+STARTTLS with the configured host name for the stream and certificate;
+server-to-server, separate connection/virtual-host names and XMPP-specific
+SRV-ID/XMPPAddr identities remain future work.
+
+No new database migration or MCP tool name is needed for these endpoints.

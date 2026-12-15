@@ -124,9 +124,12 @@ final class WebsiteDetailController
     private function tls(int $websiteId): array
     {
         $statement = $this->pdo->prepare(
-            'SELECT targets.hostname, targets.port, targets.source, state.status,
-                    state.not_after, state.checked_at
+            'SELECT targets.hostname, targets.port, targets.source, state.status, endpoints.name AS endpoint_name,
+                    split_part(endpoints.url, \':\', 1) AS protocol,
+                    state.not_after, state.checked_at, state.error_kind,
+                    floor(extract(epoch FROM (state.not_after-CURRENT_TIMESTAMP))/86400)::integer AS days_remaining
              FROM website_tls_targets AS targets
+             JOIN website_endpoints AS endpoints ON endpoints.id=targets.endpoint_id
              LEFT JOIN website_tls_state AS state ON state.tls_target_id = targets.id
              WHERE targets.website_id = :id ORDER BY targets.hostname, targets.port'
         );

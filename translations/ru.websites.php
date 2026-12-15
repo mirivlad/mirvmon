@@ -158,4 +158,9 @@ return [
     'websites.probe.available' => 'доступно',
     'websites.probe.unavailable' => 'недоступно',
     'websites.probe.unknown' => 'нет свежих данных',
+    'websites.form.network_url_help' => 'HTTP/HTTPS или tcp://host:port, tls://host:port, smtp+starttls://host:port, imap+starttls://host:port, pop3+starttls://host:port, xmpp+starttls://host:port. Сетевые проверки выполняет центральный сервер; HTTP-параметры к ним не применяются.',
+    'websites.detail.tls_certificates' => 'TLS-сертификаты',
+    'websites.detail.tls_target' => 'Адрес проверки',
+    'websites.detail.tls_days_remaining' => 'Осталось дней',
+    'websites.status.error' => 'Ошибка',
 ];

@@ -158,4 +158,9 @@ return [
     'websites.probe.available' => 'reachable',
     'websites.probe.unavailable' => 'unreachable',
     'websites.probe.unknown' => 'no fresh data',
+    'websites.form.network_url_help' => 'HTTP/HTTPS or tcp://host:port, tls://host:port, smtp+starttls://host:port, imap+starttls://host:port, pop3+starttls://host:port, xmpp+starttls://host:port. Network checks run centrally; HTTP-specific options do not apply.',
+    'websites.detail.tls_certificates' => 'TLS certificates',
+    'websites.detail.tls_target' => 'Endpoint',
+    'websites.detail.tls_days_remaining' => 'Days remaining',
+    'websites.status.error' => 'Error',
 ];

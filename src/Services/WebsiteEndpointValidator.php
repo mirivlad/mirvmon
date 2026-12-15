@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Domain\Websites\ExpectedStatusSet;
+use App\Domain\Websites\NetworkEndpoint;
 use App\Domain\Websites\WebsiteEndpointDefinition;
 use InvalidArgumentException;
 use Symfony\Component\CssSelector\CssSelectorConverter;
@@ -35,7 +36,9 @@ final class WebsiteEndpointValidator
             throw new InvalidArgumentException('Website name must contain between 1 and 100 characters.');
         }
 
-        $url = $this->canonicalUrl($this->string($input, 'url'));
+        $rawUrl = $this->string($input, 'url');
+        $network = NetworkEndpoint::fromUrl($rawUrl);
+        $url = $network?->url() ?? $this->canonicalUrl($rawUrl);
         $method = strtoupper($this->optionalString($input, 'method', 'GET'));
         if (!in_array($method, ['GET', 'HEAD'], true)) {
             throw new InvalidArgumentException('Only GET and HEAD website checks are supported.');
@@ -64,13 +67,24 @@ final class WebsiteEndpointValidator
         $headersSpecified = array_key_exists('headers', $input) || $clearHeaders;
         $headers = $clearHeaders ? [] : $this->headers($input['headers'] ?? []);
 
+        if ($network !== null) {
+            if ($authType !== 'none' || $headers !== [] || $contentChecks !== []
+                || ($input['credential_redirect_hosts'] ?? []) !== []) {
+                throw new InvalidArgumentException('HTTP authentication, headers, redirects and assertions are not supported for network endpoints.');
+            }
+            if ($network->protocol === 'tcp' && $this->bool($input['tls_expiry_enabled'] ?? false)) {
+                throw new InvalidArgumentException('Plain TCP has no TLS certificate.');
+            }
+            $statusCheckEnabled = false;
+        }
+
         return new WebsiteEndpointDefinition(
             name: $name,
             url: $url,
             method: $method,
             intervalSeconds: $interval,
             timeoutSeconds: $timeout,
-            followRedirects: $this->bool($input['follow_redirects'] ?? true),
+            followRedirects: $network === null && $this->bool($input['follow_redirects'] ?? true),
             maxRedirects: $maxRedirects,
             statusCheckEnabled: $statusCheckEnabled,
             expectedStatuses: $expectedStatuses,

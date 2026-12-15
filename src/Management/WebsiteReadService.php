@@ -60,7 +60,7 @@ final class WebsiteReadService
             if ($stmt->fetchColumn() === false) {
                 throw new OperationException(404,'Resource not found.');
             }
-            $stmt = $this->pdo->prepare('SELECT e.id,e.name,e.url,e.is_primary,e.method,e.interval_seconds,e.timeout_seconds,e.tls_expiry_enabled,e.auth_type,
+            $stmt = $this->pdo->prepare('SELECT e.id,e.name,e.url,split_part(e.url,\':\',1) AS protocol,e.is_primary,e.method,e.interval_seconds,e.timeout_seconds,e.tls_expiry_enabled,e.auth_type,
                 e.auth_encrypted IS NOT NULL AS has_auth,e.headers_encrypted IS NOT NULL AS has_headers,
                 (SELECT count(*) FROM website_content_checks c WHERE c.endpoint_id=e.id) AS content_check_count,
                 s.transport_state,s.assertion_state,s.performance_state,s.last_sample_at,s.last_status_code,s.last_total_ms,s.last_error_kind
@@ -91,10 +91,10 @@ final class WebsiteReadService
         }
         $sql = match ($operation) {
             'list_websites' => $this->siteSelect().' WHERE w.id>:after'.$filter.' ORDER BY w.id',
-            'list_certificates' => "SELECT t.id,t.website_id,t.endpoint_id,t.hostname,t.port,t.source,t.allow_self_signed,
+            'list_certificates' => "SELECT t.id,t.website_id,t.endpoint_id,t.hostname,t.port,t.source,t.allow_self_signed,split_part(e.url,':',1) AS protocol,
                 COALESCE(s.status,'no_data') AS status,s.subject,s.issuer,s.fingerprint_sha256,s.not_before,s.not_after,s.checked_at,s.error_kind,
                 floor(extract(epoch FROM (s.not_after-CURRENT_TIMESTAMP))/86400)::integer AS days_remaining
-                FROM website_tls_targets t LEFT JOIN website_tls_state s ON s.tls_target_id=t.id
+                FROM website_tls_targets t JOIN website_endpoints e ON e.id=t.endpoint_id LEFT JOIN website_tls_state s ON s.tls_target_id=t.id
                 WHERE t.id>:after".$filter.' ORDER BY t.id',
             default => throw new OperationException(404,'Operation not found.'),
         };

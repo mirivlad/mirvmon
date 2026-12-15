@@ -24,6 +24,7 @@
         <div class="col-md-7">
             <label class="form-label">URL</label>
             <input class="form-control" type="url" data-field="url" name="endpoints[{{ index }}][url]" value="{{ endpoint.url|default('') }}" placeholder="https://example.org/" required>
+            <div class="form-text">{{ t('websites.form.network_url_help') }}</div>
         </div>
         <div class="col-sm-6 col-md-3">
             <label class="form-label">{{ t('websites.form.interval') }}</label>

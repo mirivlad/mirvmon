@@ -169,6 +169,7 @@ final class WebsiteIncidentService
             'SELECT
                 websites.probe_quorum,
                 COALESCE(endpoints.interval_seconds, websites.default_interval_seconds) AS interval_seconds,
+                endpoints.url,
                 endpoints.auth_type,
                 endpoints.auth_encrypted,
                 endpoints.headers_encrypted,
@@ -188,7 +189,8 @@ final class WebsiteIncidentService
             return $result;
         }
 
-        $remoteEligible = (string) $settings['auth_type'] === 'none'
+        $remoteEligible = preg_match('~^https?://~',(string)$settings['url']) === 1
+            && (string) $settings['auth_type'] === 'none'
             && $settings['auth_encrypted'] === null
             && $settings['headers_encrypted'] === null
             && !$this->boolValue($settings['allow_self_signed']);
@@ -316,6 +318,9 @@ final class WebsiteIncidentService
             if (!is_array($row)) {
                 throw new InvalidArgumentException('TLS target does not exist.');
             }
+            if (!$this->websiteIsActive((int)$row['website_id'])) {
+                return;
+            }
             $severity = $result->valid ? null : 'critical';
             if ($result->valid && $result->notAfter !== null) {
                 $days = (int) floor(($result->notAfter->getTimestamp() - $result->checkedAt->getTimestamp()) / 86400);
@@ -323,6 +328,8 @@ final class WebsiteIncidentService
                     ? 'critical'
                     : ($days <= (int) $row['tls_warning_days'] ? 'warning' : null);
             }
+            $this->pdo->prepare('UPDATE website_tls_state SET status=:status WHERE tls_target_id=:id')
+                ->execute(['status'=>$result->valid ? ($severity ?? 'healthy') : 'error','id'=>$result->targetId]);
             if ($severity === null) {
                 $this->closeAlert((int) $row['website_id'], $result->endpointId, 'website_tls', $result->checkedAt);
                 $this->notifications->flushMaintenanceDeferralsForWebsite(
@@ -338,7 +345,10 @@ final class WebsiteIncidentService
                 $result->hostname,
                 $result->checkedAt,
                 $result->errorKind,
-                ['hostname' => $result->hostname, 'event_time' => $result->checkedAt->format(DATE_ATOM)],
+                ['hostname'=>$result->hostname,'kind'=>'website_tls','severity'=>$severity,
+                    'endpoint_id'=>$result->endpointId,'endpoint_name'=>$this->endpointName($result->endpointId),
+                    'actual'=>$result->errorKind ?? $result->notAfter?->format(DATE_ATOM),
+                    'event_time'=>$result->checkedAt->format(DATE_ATOM)],
             );
             $this->notifications->flushMaintenanceDeferralsForWebsite(
                 (int) $row['website_id']
@@ -538,6 +548,15 @@ final class WebsiteIncidentService
             'created_at' => $effectiveAt->format(DateTimeInterface::ATOM),
         ]);
         $alertId = (int) ($insert->fetchColumn() ?: $this->activeAlertId($websiteId, $endpointId, $kind));
+        $deduplicationKey = 'website:' . $websiteId . ':alert:' . $alertId . ':triggered';
+        if ($kind === 'website_tls') {
+            // Keep the same incident while the certificate crosses thresholds.
+            // Separate severity delivery keys allow a warning and a later
+            // critical notification without creating another incident.
+            $this->pdo->prepare('UPDATE alerts SET severity=:severity,details=CAST(:details AS jsonb) WHERE id=:id AND resolved=FALSE')
+                ->execute(['severity'=>$severity,'details'=>$details,'id'=>$alertId]);
+            $deduplicationKey .= ':'.$severity;
+        }
         $payload['website_id'] = $websiteId;
         $payload['website_name'] = $this->websiteName($websiteId);
         $this->notifications->enqueueWebsiteConfigured(
@@ -545,7 +564,7 @@ final class WebsiteIncidentService
             $alertId,
             $kind . '_triggered',
             $payload,
-            'website:' . $websiteId . ':alert:' . $alertId . ':triggered',
+            $deduplicationKey,
         );
 
         return $alertId;

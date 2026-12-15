@@ -518,6 +518,23 @@ final class ManagementApiTest extends TestCase
         self::assertSame(200,$single->getStatusCode(),(string)$single->getBody());
         self::assertSame(1,$decode($single)['queued']);
         self::assertSame(403,$send('GET','/overview',[],$notifyToken)->getStatusCode());
+        $networkCreate = $send('POST','/websites',['name'=>'Fixture TCP','url'=>'tcp://127.0.0.1:2525','request_key'=>'network-create'],$websiteWrite);
+        self::assertSame(201,$networkCreate->getStatusCode(),(string)$networkCreate->getBody());
+        $networkId = $decode($networkCreate)['id'];
+        $networkPath = '/websites/'.$networkId;
+        $networkEndpoint = $decode($rpc('tools/call',['name'=>'create_endpoint','arguments'=>[
+            'id'=>$networkId,'name'=>'Fixture XMPP','url'=>'xmpp+starttls://chat.internal:5222',
+            'tls_expiry_enabled'=>true,'request_key'=>'network-tls-create']]));
+        self::assertFalse($networkEndpoint['result']['isError'],json_encode($networkEndpoint));
+        $networkEndpointId=$networkEndpoint['result']['structuredContent']['endpoint_id'];
+        $networkCerts=$decode($send('GET',$networkPath.'/certificates'));
+        self::assertSame('chat.internal',$networkCerts['items'][0]['hostname']);
+        self::assertSame(5222,$networkCerts['items'][0]['port']);
+        self::assertSame(2,count($decode($send('GET',$networkPath.'/endpoints'))['items']));
+        self::assertSame(200,$send('PATCH',$networkPath.'/endpoints',['endpoint_id'=>$networkEndpointId,
+            'url'=>'xmpp+starttls://chat.internal:15222','request_key'=>'network-tls-edit'],$websiteWrite)->getStatusCode());
+        self::assertSame(15222,$decode($send('GET',$networkPath.'/certificates'))['items'][0]['port']);
+        self::assertSame(200,$send('DELETE',$networkPath,['confirmed'=>true,'request_key'=>'network-delete'],$websiteWrite)->getStatusCode());
         self::assertSame(400,$send('DELETE',$sitePath,['request_key'=>'delete-site'],$limitedSite)->getStatusCode());
         self::assertSame(200,$send('DELETE',$sitePath,['confirmed'=>true,'request_key'=>'delete-site'],$limitedSite)->getStatusCode());
         self::assertSame(404,$send('GET',$sitePath,[],$limitedSite)->getStatusCode());

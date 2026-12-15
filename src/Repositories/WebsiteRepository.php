@@ -656,7 +656,8 @@ final class WebsiteRepository
                         ) * 3
                     ) AS freshness_seconds,
                     (
-                        primary_endpoint.auth_type = 'none'
+                        primary_endpoint.url ~ '^https?://'
+                        AND primary_endpoint.auth_type = 'none'
                         AND primary_endpoint.auth_encrypted IS NULL
                         AND primary_endpoint.headers_encrypted IS NULL
                         AND primary_endpoint.allow_self_signed = FALSE
@@ -1014,6 +1015,7 @@ final class WebsiteRepository
         ));
         $endpointId = (int) $statement->fetchColumn();
         $this->replaceContentChecks($endpointId, $endpoint->contentChecks);
+        $this->syncNetworkTls($endpointId,$endpoint);
         $this->pdo->prepare(
             'INSERT INTO website_endpoint_state (endpoint_id, website_id)
              VALUES (:endpoint_id, :website_id)'
@@ -1061,6 +1063,22 @@ final class WebsiteRepository
         $parameters['id'] = $endpoint->id;
         $statement->execute($parameters);
         $this->replaceContentChecks((int) $endpoint->id, $endpoint->contentChecks);
+        if ($current['url'] !== $endpoint->url && (\App\Domain\Websites\NetworkEndpoint::fromUrl((string)$current['url']) !== null
+            || \App\Domain\Websites\NetworkEndpoint::fromUrl($endpoint->url) !== null)) {
+            (new WebsiteTlsRepository($this->pdo))->syncTargets((int)$endpoint->id,[]);
+        }
+        $this->syncNetworkTls((int)$endpoint->id,$endpoint);
+    }
+
+    private function syncNetworkTls(int $id,WebsiteEndpointDefinition $endpoint): void
+    {
+        $network=\App\Domain\Websites\NetworkEndpoint::fromUrl($endpoint->url);
+        if ($network === null) {
+            return;
+        }
+        $targets=$network->protocol!=='tcp' && $endpoint->tlsExpiryEnabled
+            ? [['hostname'=>$network->host,'port'=>$network->port,'configured'=>true]] : [];
+        (new WebsiteTlsRepository($this->pdo))->syncTargets($id,$targets);
     }
 
     /** @param array<string,mixed> $current */

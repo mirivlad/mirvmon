@@ -87,6 +87,7 @@ final class WebsiteProbeResultService
               AND agent_configs.website_probe_enabled = TRUE
               AND agent_configs.enabled = TRUE
               AND websites.is_active = TRUE
+              AND endpoints.url ~ '^https?://'
               AND endpoints.auth_type = 'none'
               AND endpoints.auth_encrypted IS NULL
               AND endpoints.headers_encrypted IS NULL

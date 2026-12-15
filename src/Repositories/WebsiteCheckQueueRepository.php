@@ -186,6 +186,28 @@ final class WebsiteCheckQueueRepository
             }
             unset($job);
 
+            if ($jobs !== []) {
+                $ids = array_column($jobs,'id');
+                $query = $this->pdo->prepare(
+                    "SELECT count(*) FROM website_check_jobs j
+                     LEFT JOIN website_tls_targets t ON t.id=j.tls_target_id
+                     JOIN website_endpoints e ON e.id=COALESCE(j.endpoint_id,t.endpoint_id)
+                     WHERE j.id IN (SELECT CAST(value AS bigint) FROM jsonb_array_elements_text(CAST(:ids AS jsonb)))
+                       AND e.url !~ '^https?://'"
+                );
+                $query->execute(['ids'=>json_encode($ids,JSON_THROW_ON_ERROR)]);
+                if ((int)$query->fetchColumn() > 0) {
+                    $until = $this->timestamp($now->modify('+'.(self::LEASE_SECONDS*(count($jobs)+1)).' seconds'));
+                    $this->pdo->prepare('UPDATE website_check_jobs SET lease_until=:until WHERE id IN
+                        (SELECT CAST(value AS bigint) FROM jsonb_array_elements_text(CAST(:ids AS jsonb)))')
+                        ->execute(['until'=>$until,'ids'=>json_encode($ids,JSON_THROW_ON_ERROR)]);
+                    foreach ($jobs as &$job) {
+                        $job['lease_until']=$until;
+                    }
+                    unset($job);
+                }
+            }
+
             return $jobs;
         });
     }

@@ -330,6 +330,32 @@ final class WebsiteIncidentServiceTest extends TestCase
         self::assertSame(['website_domain', 'website_tls'], $kinds);
     }
 
+    public function testTlsExpiryCrossesThresholdsAndNotifiesWithoutDuplicateIncident(): void
+    {
+        self::$pdo->exec("UPDATE websites SET tls_warning_days=21,tls_critical_days=7 WHERE id=".$this->websiteId);
+        self::$pdo->exec("UPDATE notification_settings SET telegram_enabled=TRUE,telegram_chat_id='fixture-chat',
+            notify_on_warning=TRUE,notify_on_critical=TRUE,cooldown_seconds=0 WHERE id=1");
+        $targetId = (int)self::$pdo->query("INSERT INTO website_tls_targets(website_id,endpoint_id,hostname,port,source)
+            VALUES(".$this->websiteId.",".$this->endpointId.",'localhost',5222,'configured') RETURNING id")->fetchColumn();
+        $repo=new \App\Repositories\WebsiteTlsRepository(self::$pdo);
+        $now=new DateTimeImmutable();
+        foreach ([14=>'warning',3=>'critical',2=>'critical',90=>'healthy'] as $days=>$status) {
+            $result=new TlsInspectionResult($this->endpointId,'localhost',5222,$now,true,null,'CN=localhost','CN=fixture',
+                ['localhost'],str_repeat('a',64),$now->modify('-1 day'),$now->modify('+'.$days.' days'),$targetId);
+            $repo->record($result);
+            $this->service->recordTls($result);
+            self::assertSame($status,self::$pdo->query("SELECT status FROM website_tls_state WHERE tls_target_id=".$targetId)->fetchColumn());
+            if ($status!=='healthy') {
+                self::assertSame($status,self::$pdo->query("SELECT severity FROM alerts WHERE website_id=".$this->websiteId." AND kind='website_tls' AND resolved=FALSE")->fetchColumn());
+            }
+        }
+        self::assertSame(1,(int)self::$pdo->query("SELECT count(*) FROM alerts WHERE website_id=".$this->websiteId." AND kind='website_tls'")->fetchColumn());
+        self::assertSame(0,(int)self::$pdo->query("SELECT count(*) FROM alerts WHERE website_id=".$this->websiteId." AND kind='website_tls' AND resolved=FALSE")->fetchColumn());
+        $severities=self::$pdo->query("SELECT payload->>'severity' FROM notification_outbox WHERE website_id=".$this->websiteId."
+            AND event_type='website_tls_triggered' AND channel='telegram' ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
+        self::assertSame(['warning','critical'],$severities);
+    }
+
     private function makeResult(
         bool $available,
         string $time,
