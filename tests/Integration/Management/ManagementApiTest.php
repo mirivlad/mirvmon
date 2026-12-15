@@ -349,6 +349,23 @@ final class ManagementApiTest extends TestCase
         self::assertSame(200,$cleared->getStatusCode(),(string)$cleared->getBody());
         self::assertNull($websiteRepo->endpointForCheck($secretEndpoint)['auth_secret']);
         self::assertSame([],$websiteRepo->endpointForCheck($secretEndpoint)['headers']);
+        $assertions = ['endpoint_id'=>$newEndpointId,'content_checks'=>[
+            ['kind'=>'page_text','needle'=>'Healthy'],
+            ['kind'=>'css','selector'=>'#health','needle'=>'OK']
+        ],'request_key'=>'configure-assertions'];
+        $configured = $send('PATCH',$sitePath.'/endpoints',$assertions,$limitedSite);
+        self::assertSame(200,$configured->getStatusCode(),(string)$configured->getBody());
+        self::assertEquals($decode($configured),$decode($send('PATCH',$sitePath.'/endpoints',$assertions,$limitedSite)));
+        $details = $decode($send('GET',$sitePath.'/endpoints',[],$limitedSite));
+        $checked = array_values(array_filter($details['items'],static fn(array $e):bool => $e['id']===$newEndpointId))[0];
+        self::assertSame(2,$checked['content_check_count']);
+        self::assertFalse($checked['has_auth']);
+        self::assertFalse($checked['has_headers']);
+        self::assertSame(400,$send('PATCH',$sitePath.'/endpoints',['endpoint_id'=>$newEndpointId,'method'=>'HEAD','request_key'=>'head-with-assertions'],$limitedSite)->getStatusCode());
+        self::assertSame(400,$send('PATCH',$sitePath.'/endpoints',['endpoint_id'=>$newEndpointId,'content_checks'=>[['kind'=>'css','selector'=>123,'needle'=>'OK']],'request_key'=>'invalid-selector'],$limitedSite)->getStatusCode());
+        $clearChecks = $decode($rpc('tools/call',['name'=>'update_endpoint','arguments'=>[
+            'id'=>$managedSite,'endpoint_id'=>$newEndpointId,'content_checks'=>[],'method'=>'HEAD','request_key'=>'clear-assertions']]));
+        self::assertFalse($clearChecks['result']['isError'],json_encode($clearChecks));
         self::assertSame(403,$send('POST',$sitePath.'/check',['request_key'=>'check'],$siteToken)->getStatusCode());
         $queued = $send('POST',$sitePath.'/check',['request_key'=>'check'],$limitedSite);
         self::assertSame(200,$queued->getStatusCode(),(string)$queued->getBody());

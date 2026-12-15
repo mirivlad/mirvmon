@@ -214,7 +214,7 @@ final class AppFactory
         );
         $inventory = new \App\Management\InventoryOperations($pdo, new \App\Services\InventoryService($pdo, $translator), new \App\Management\AgentOperations($pdo, static fn (): \App\Services\AgentUpdateService => $container->get(\App\Services\AgentUpdateService::class)),
             new \App\Management\WebsiteOperations($pdo, $container->get(\App\Repositories\WebsiteRepository::class),
-                $container->get(\App\Services\WebsiteEndpointValidator::class), $container->get(\App\Repositories\WebsiteCheckQueueRepository::class)));
+                $container->get(\App\Services\WebsiteEndpointValidator::class), $container->get(\App\Repositories\WebsiteCheckQueueRepository::class)), hash_hmac('sha256','mirvmon-management-replay-v1',(string)$settings['app_key']));
         $management = new \App\Management\ManagementController($managementTokens, $managementServers, $inventory);
         $mcp = new \App\Management\McpController(
             $managementTokens,

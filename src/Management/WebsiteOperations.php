@@ -104,6 +104,9 @@ final class WebsiteOperations
                 $clear = $input['clear_credentials'] ?? false;
                 unset($input['clear_credentials']);
                 $current['content_checks'] = array_map(static fn(array $check):array=>['kind'=>$check['kind'],'selector'=>$check['selector'],'needle'=>$check['expected_text']],$current['content_checks']);
+                if ($clear && array_intersect_key($input,array_flip(['auth_type','auth_username','auth_secret','headers','credential_redirect_hosts'])) !== []) {
+                    throw new OperationException(400,'Use either clear_credentials or explicit authentication/header settings.');
+                }
                 if ($clear) {
                     $current['auth_type']='none';
                     $current['clear_headers']=true;

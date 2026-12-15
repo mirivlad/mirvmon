@@ -11,7 +11,7 @@ use Throwable;
 
 final class InventoryOperations
 {
-    public function __construct(private readonly PDO $pdo, private readonly InventoryService $inventory, private readonly AgentOperations $agents, private readonly WebsiteOperations $websites)
+    public function __construct(private readonly PDO $pdo, private readonly InventoryService $inventory, private readonly AgentOperations $agents, private readonly WebsiteOperations $websites, private readonly string $requestHashKey)
     {
     }
 
@@ -45,6 +45,20 @@ final class InventoryOperations
             'default_interval_seconds'=>['type'=>'integer','minimum'=>10,'maximum'=>86400],
             'tls_warning_days'=>['type'=>'integer','minimum'=>1,'maximum'=>3650],'tls_critical_days'=>['type'=>'integer','minimum'=>0,'maximum'=>3650],
             'domain_warning_days'=>['type'=>'integer','minimum'=>1,'maximum'=>3650],'domain_critical_days'=>['type'=>'integer','minimum'=>0,'maximum'=>3650]];
+        $header = ['type'=>'object','properties'=>[
+            'name'=>['type'=>'string','minLength'=>1,'maxLength'=>200],
+            'value'=>['type'=>'string','maxLength'=>8192]],'required'=>['name','value'],'additionalProperties'=>false];
+        $assertion = ['type'=>'object','properties'=>[
+            'kind'=>['type'=>'string','pattern'=>'^(page_text|css)$'],
+            'selector'=>['type'=>['string','null'],'maxLength'=>4000],
+            'needle'=>['type'=>'string','maxLength'=>8000]],'required'=>['kind','needle'],'additionalProperties'=>false];
+        $httpSettings = [
+            'auth_type'=>['type'=>'string','pattern'=>'^(none|basic|bearer)$'],
+            'auth_username'=>['type'=>'string','maxLength'=>1020],
+            'auth_secret'=>['type'=>'string','minLength'=>1,'maxLength'=>8192],
+            'headers'=>['type'=>'array','items'=>$header,'maxItems'=>20],
+            'credential_redirect_hosts'=>['type'=>'array','items'=>['type'=>'string','minLength'=>1,'maxLength'=>1024],'maxItems'=>20],
+            'content_checks'=>['type'=>'array','items'=>$assertion,'maxItems'=>20]];
         $endpoint = ['url'=>['type'=>'string','minLength'=>1,'maxLength'=>8192],
             'method'=>['type'=>'string','pattern'=>'^(GET|HEAD)$'],
             'interval_seconds'=>['type'=>'integer','minimum'=>10,'maximum'=>86400],
@@ -53,7 +67,7 @@ final class InventoryOperations
             'status_check_enabled'=>['type'=>'boolean'],'expected_statuses'=>['type'=>'string','maxLength'=>500],
             'warning_total_ms'=>['type'=>['integer','null'],'minimum'=>1,'maximum'=>60000],
             'critical_total_ms'=>['type'=>['integer','null'],'minimum'=>1,'maximum'=>60000],
-            'allow_self_signed'=>['type'=>'boolean'],'tls_expiry_enabled'=>['type'=>'boolean']];
+            'allow_self_signed'=>['type'=>'boolean'],'tls_expiry_enabled'=>['type'=>'boolean']]+$httpSettings;
         $ops = static fn(string $scope,bool $write,array $properties,array $required): array => [
             'scope'=>$scope,'global'=>false,'write'=>$write,'properties'=>$properties,'required'=>$required,'resource'=>'operational'];
         $sourceType = ['type'=>'string','pattern'=>'^(server|website)$'];
@@ -101,7 +115,7 @@ final class InventoryOperations
             'list_website_endpoints' => $siteRead('websites:read',['id'=>$id]+$sitePage,['id']),
             'list_certificates' => $siteRead('certificates:read',['id'=>$id]+$sitePage,[]),
             'update_agent_config' => $write('agents:configure',['id'=>$id,'interval_seconds'=>['type'=>'integer','minimum'=>10,'maximum'=>86400],
-                'enabled'=>['type'=>'boolean'],'monitor_services'=>['type'=>'array','items'=>$service,'maxItems'=>500]]+$key,['id','request_key']),
+                'enabled'=>['type'=>'boolean'],'monitor_services'=>['type'=>'array','items'=>$service+['pattern'=>'[^\s]'],'maxItems'=>500]]+$key,['id','request_key']),
             'list_monitored_services' => $read('agents:read',['id'=>$id]),
             'add_monitored_service' => $write('agents:configure',['id'=>$id,'service'=>$service]+$key,['id','service','request_key']),
             'remove_monitored_service' => $write('agents:configure',['id'=>$id,'service'=>$service]+$confirmed+$key,['id','service','confirmed','request_key']),
@@ -146,15 +160,7 @@ final class InventoryOperations
         }
         foreach ($input as $field => $value) {
             $schema = $definition['properties'][$field];
-            $types = (array) $schema['type'];
-            $type = match (true) {is_int($value) => 'integer', is_float($value) => 'number', is_array($value) && array_is_list($value) => 'array', is_string($value) => 'string', is_bool($value) => 'boolean', $value === null => 'null', default => 'invalid'};
-            if ((!in_array($type, $types, true) && !($type === 'integer' && in_array('number',$types,true)))
-                || (is_float($value) && !is_finite($value))
-                || (is_array($value) && (count($value) > ($schema['maxItems'] ?? 0) || array_filter($value,static fn(mixed $v):bool => ($schema['items']['type'] ?? null) === 'integer' ? !is_int($v) || $v < 1 : !is_string($v) || trim($v)==='' || strlen($v)>255 || str_contains($v,"\0")) !== []))
-                || (is_int($value) && ($value < ($schema['minimum'] ?? PHP_INT_MIN) || $value > ($schema['maximum'] ?? PHP_INT_MAX)))
-                || (is_string($value) && (strlen($value) < ($schema['minLength'] ?? 0) || strlen($value) > ($schema['maxLength'] ?? 10000)
-                    || (isset($schema['pattern']) && preg_match('~'.$schema['pattern'].'~D', $value) !== 1)))
-                || (array_key_exists('const', $schema) && $schema['const'] !== $value)) {
+            if (!$this->validValue($value,$schema)) {
                 throw new OperationException(400, 'Invalid field: ' . $field);
             }
         }
@@ -182,7 +188,11 @@ final class InventoryOperations
         $key = (string) $input['request_key'];
         unset($input['request_key']);
         ksort($input);
-        $hash = hash('sha256', json_encode([$operation, $input], JSON_THROW_ON_ERROR));
+        $encoded = json_encode([$operation, $input], JSON_THROW_ON_ERROR);
+        // New HTTP credential-bearing operations must not leave a password-guessing
+        // oracle in the replay table. Preserve hashes of old, non-secret requests.
+        $sensitive = array_intersect_key($input,array_flip(['auth_username','auth_secret','headers','content_checks','credential_redirect_hosts'])) !== [];
+        $hash = $sensitive ? hash_hmac('sha256',$encoded,$this->requestHashKey) : hash('sha256',$encoded);
         $owns = !$this->pdo->inTransaction();
         if ($owns) {
             $this->pdo->beginTransaction();
@@ -236,6 +246,56 @@ final class InventoryOperations
             }
             throw $e;
         }
+    }
+
+    /** @param array<string,mixed> $schema */
+    private function validValue(mixed $value,array $schema): bool
+    {
+        $types = (array)$schema['type'];
+        $type = match (true) {
+            is_int($value)=>'integer', is_float($value)=>'number', is_string($value)=>'string',
+            is_bool($value)=>'boolean', $value===null=>'null',
+            is_array($value)=>array_is_list($value)?'array':'object', default=>'invalid'
+        };
+        if (!in_array($type,$types,true) && !($type==='integer' && in_array('number',$types,true))) {
+            return false;
+        }
+        if (array_key_exists('const',$schema) && $schema['const']!==$value) {
+            return false;
+        }
+        if (is_float($value) && !is_finite($value)) {
+            return false;
+        }
+        if (is_int($value) && ($value<($schema['minimum']??PHP_INT_MIN) || $value>($schema['maximum']??PHP_INT_MAX))) {
+            return false;
+        }
+        if (is_string($value) && (str_contains($value,"\0") || strlen($value)<($schema['minLength']??0)
+            || strlen($value)>($schema['maxLength']??10000)
+            || (isset($schema['pattern']) && preg_match('~'.$schema['pattern'].'~D',$value)!==1))) {
+            return false;
+        }
+        if ($type==='array') {
+            if (count($value)>($schema['maxItems']??0)) {
+                return false;
+            }
+            foreach ($value as $item) {
+                if (!$this->validValue($item,$schema['items'])) {
+                    return false;
+                }
+            }
+        }
+        if ($type==='object') {
+            $properties = $schema['properties']??[];
+            if (array_diff_key($value,$properties)!==[] || array_diff($schema['required']??[],array_keys($value))!==[]) {
+                return false;
+            }
+            foreach ($value as $name=>$item) {
+                if (!$this->validValue($item,$properties[$name])) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** @param array<string,mixed> $input

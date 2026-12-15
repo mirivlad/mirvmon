@@ -60,7 +60,9 @@ final class WebsiteReadService
             if ($stmt->fetchColumn() === false) {
                 throw new OperationException(404,'Resource not found.');
             }
-            $stmt = $this->pdo->prepare('SELECT e.id,e.name,e.url,e.is_primary,e.method,e.interval_seconds,e.timeout_seconds,e.tls_expiry_enabled,
+            $stmt = $this->pdo->prepare('SELECT e.id,e.name,e.url,e.is_primary,e.method,e.interval_seconds,e.timeout_seconds,e.tls_expiry_enabled,e.auth_type,
+                e.auth_encrypted IS NOT NULL AS has_auth,e.headers_encrypted IS NOT NULL AS has_headers,
+                (SELECT count(*) FROM website_content_checks c WHERE c.endpoint_id=e.id) AS content_check_count,
                 s.transport_state,s.assertion_state,s.performance_state,s.last_sample_at,s.last_status_code,s.last_total_ms,s.last_error_kind
                 FROM website_endpoints e LEFT JOIN website_endpoint_state s ON s.endpoint_id=e.id
                 WHERE e.website_id=:id AND e.id>:after ORDER BY e.id LIMIT '.$limit);

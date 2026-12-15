@@ -216,9 +216,7 @@ endpoint count, interval, timeout, redirect and queue limits apply.
 
 Changing a stored endpoint URL or expanding credential redirect origins
 must not silently reuse stored credentials or custom headers. This invariant
-is enforced by the shared repository for UI and API. For now API/MCP can
-explicitly clear stored authentication and headers with clear_credentials=true;
-entering new secrets is supported by the browser UI. Secret values are not
+is enforced by the shared repository for UI and API. API/MCP can explicitly clear stored authentication and headers with clear_credentials=true or supply replacement credentials in the same request. Secret values are not
 included in responses, audit or replay records. Tests use synthetic internal
 addresses and only enqueue jobs; they do not contact production services.
 
@@ -325,3 +323,27 @@ are filtered to authorized objects before pagination; the current report
 calculation still processes the installation's data internally.
 MCP tools/list is paginated by the SDK; follow nextCursor to enumerate
 all available tools.
+
+
+### HTTP endpoint authentication and assertions
+
+The create_website, create_endpoint and update_endpoint operations accept
+auth_type (none, basic or bearer), auth_username, auth_secret, headers
+(a list of name/value objects), credential_redirect_hosts (HTTP origins),
+and content_checks (a list of page_text or css assertions, with needle and
+optional selector). The same endpoint validator used by the browser enforces
+header restrictions, authentication validity, assertion limits and the
+GET/HEAD distinction. Omitting these fields preserves existing values on
+PATCH; an explicit empty headers or content_checks list clears that list.
+auth_type=none clears authentication. clear_credentials=true clears both
+authentication and headers, and cannot be combined with replacement settings.
+For an endpoint with saved credentials, changing the URL or expanding
+credential redirect origins requires clearing or supplying replacement
+credentials explicitly.
+
+Read endpoints expose auth_type, has_auth, has_headers and
+content_check_count only, not saved credentials, header values, assertion
+text or full URLs. Requests with new sensitive settings use a keyed
+request digest derived from the installation key, with no plaintext in
+the replay record or operation audit. As with other credentials, clients
+must protect their request history and use HTTPS.
