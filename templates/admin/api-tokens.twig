@@ -16,15 +16,18 @@
 <thead><tr><th>{{ t('management.name') }}</th><th>{{ t('management.access') }}</th><th>{{ t('management.expires') }}</th><th>{{ t('management.status') }}</th><th></th></tr></thead>
 <tbody>
 {% for token in tokens %}
-{% set expired = token.expires_at is not null and token.expires_at|date('U') <= 'now'|date('U') %}
+{% set expiry = token.is_oauth|default(false) ? token.oauth_refresh_expires_at : token.expires_at %}
+{% set expired = expiry is not null and expiry|date('U') <= 'now'|date('U') %}
 <tr>
 <td>{{ token.name }} <small class="text-muted">#{{ token.id }}</small><div class="small text-muted text-break">{{ token.scopes }}</div></td>
 <td>{{ token.server_ids is null ? t('management.all') : token.server_ids }}<div>{{ t('management.website_access') }}: {{ token.website_ids is null ? t('management.website_all') : token.website_ids }}</div></td>
-<td>{{ token.expires_at is null ? t('management.never') : token.expires_at|date('d.m.Y H:i') }}</td>
+<td>{{ expiry is null ? t('management.never') : expiry|date('d.m.Y H:i') }}</td>
 <td>{{ token.revoked_at ? t('management.revoked') : (expired ? t('management.expired') : t('management.active')) }}</td>
 <td><div class="d-flex flex-wrap gap-1">
     {% if not token.revoked_at and not expired %}
-        {% if token.can_reveal %}
+        {% if token.is_oauth|default(false) %}
+            <span class="small text-muted">OAuth</span>
+        {% elseif token.can_reveal %}
             <form method="post" action="/admin/api-tokens/{{ token.id }}/reveal">{% include 'partials/csrf.twig' %}<button type="submit" class="btn btn-sm btn-outline-primary"><i class="fa-solid fa-eye" aria-hidden="true"></i> {{ t('management.reveal') }}</button></form>
         {% else %}
             <span class="small text-muted align-self-center">{{ t('management.legacy') }}</span>

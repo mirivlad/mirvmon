@@ -45,7 +45,7 @@ Production stack состоит из `app` и `db`; TLS обычно завер�
 
 1. Создайте Docker/Portainer stack из этого репозитория с compose-файлом `docker/docker-compose.yml`.
 2. Скопируйте переменные из `docker/.env.example` и обязательно задайте `APP_KEY`, `SETUP_TOKEN` и `DB_PASSWORD`.
-3. Укажите образ релиза, например `ghcr.io/mirivlad/mirvmon:0.10.1`.
+3. Укажите образ релиза, например `ghcr.io/mirivlad/mirvmon:0.10.2`.
 4. Настройте reverse proxy на приложение.
 5. Откройте `https://ваш-домен/setup`, введите `SETUP_TOKEN` и создайте первого администратора.
 
@@ -55,7 +55,7 @@ Production stack состоит из `app` и `db`; TLS обычно завер�
 
 В настройках администратора откройте «API и MCP токены», создайте токен в модальном окне с необходимыми правами и сроком (0 — бессрочно). Новые активные токены можно повторно показать в таблице; прежние токены 0.10.0 нужно перевыпустить, если потеряно их значение. Кнопка «Инструкция» показывает настройки подключения LM Studio и ChatGPT. REST расположен по /api/v1/management, MCP Streamable HTTP — по /mcp. Передавайте токен в заголовке Authorization: Bearer. Для удалённого MCP задайте PUBLIC_BASE_URL каноническим HTTPS-адресом установки. Поддерживаются чтение и изменение объектов мониторинга, диагностика, эксплуатационные операции и отправка уведомлений через настроенные каналы.
 
-Документация: [REST/MCP](docs/management-api.md), [OpenAPI 3.1](docs/management-openapi.json). Реальные ChatGPT и LM Studio clients требуют отдельной проверки способа подключения и поддержки Bearer-заголовка.
+Документация: [REST/MCP](docs/management-api.md), [OpenAPI 3.1](docs/management-openapi.json). Для веб-ChatGPT поддерживается OAuth Authorization Code + PKCE и DCR, для LM Studio — ручной Bearer-токен. Фактическое подключение клиента проверяется после установки.
 
 ## Агент
 

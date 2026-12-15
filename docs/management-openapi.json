@@ -2,7 +2,7 @@
     "openapi": "3.1.0",
     "info": {
         "title": "MirvMon Management API",
-        "version": "0.10.1",
+        "version": "0.10.2",
         "description": "Management Bearer tokens. Request schemas derive from the shared MCP/REST operation registry. Response objects are described in management-api.md."
     },
     "servers": [

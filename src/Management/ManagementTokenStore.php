@@ -66,18 +66,19 @@ final class ManagementTokenStore
         return ['id' => (int) $id, 'token' => $token];
     }
 
-    public function authenticate(string $header): ?ManagementPrincipal
+    public function authenticate(string $header, ?string $oauthResource = null): ?ManagementPrincipal
     {
-        if (preg_match('/^Bearer (mvm_[a-f0-9]{64})$/iD', $header, $match) !== 1) {
+        if (preg_match(($oauthResource !== null) ? '/^Bearer (mv[mo]_[a-f0-9]{64})$/iD' : '/^Bearer (mvm_[a-f0-9]{64})$/iD', $header, $match) !== 1) {
             return null;
         }
         $statement = $this->pdo->prepare(
             'SELECT t.id, t.owner_user_id, t.scopes, t.server_ids, t.website_ids
              FROM management_tokens t JOIN users u ON u.id = t.owner_user_id
              WHERE t.token_hash = :hash AND t.revoked_at IS NULL
+               AND (t.oauth_client_id IS NULL OR t.oauth_resource = :resource)
                AND (t.expires_at IS NULL OR t.expires_at > CURRENT_TIMESTAMP) AND u.is_active = TRUE AND u.role = \'admin\''
         );
-        $statement->execute(['hash' => hash('sha256', $match[1])]);
+        $statement->execute(['hash' => hash('sha256', $match[1]), 'resource'=>$oauthResource]);
         $row = $statement->fetch(PDO::FETCH_ASSOC);
         if (!is_array($row)) {
             return null;
@@ -117,7 +118,7 @@ final class ManagementTokenStore
     public function listForOwner(int $ownerId): array
     {
         $statement = $this->pdo->prepare(
-            'SELECT id, name, scopes, server_ids, website_ids, created_at, expires_at, revoked_at, token_encrypted IS NOT NULL AS can_reveal
+            'SELECT id, name, scopes, server_ids, website_ids, created_at, expires_at, revoked_at, token_encrypted IS NOT NULL AS can_reveal, oauth_client_id IS NOT NULL AS is_oauth, oauth_refresh_expires_at
              FROM management_tokens WHERE owner_user_id = :owner ORDER BY id DESC'
         );
         $statement->execute(['owner' => $ownerId]);
@@ -162,7 +163,7 @@ final class ManagementTokenStore
 
     public function revoke(int $id, int $ownerId): bool
     {
-        $statement = $this->pdo->prepare('UPDATE management_tokens SET revoked_at = CURRENT_TIMESTAMP, token_encrypted = NULL WHERE id = :id AND owner_user_id = :owner AND revoked_at IS NULL');
+        $statement = $this->pdo->prepare('UPDATE management_tokens SET revoked_at = CURRENT_TIMESTAMP, token_encrypted = NULL, oauth_refresh_hash = NULL WHERE id = :id AND owner_user_id = :owner AND revoked_at IS NULL');
         $statement->execute(['id' => $id, 'owner' => $ownerId]);
         return $statement->rowCount() === 1;
     }
