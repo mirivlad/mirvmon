@@ -6,6 +6,15 @@ Git history. Until a release tag is created, current work stays under
 
 ## Unreleased
 
+## 0.11.0
+
+- Classify Linux systemd services from activation metadata (`TriggeredBy`/`Triggers`, unit type/state, `Result`, activator states) instead of treating every inactive service as stopped.
+- Add explicit `waiting` state for healthy socket/timer/path-activated and cleanly completed oneshot services, and `disabled` for intentionally disabled/masked activators; preserve failures, failed or inactive activators, multi-activator faults and stopped always-on services.
+- Resolve false service alerts automatically on corrected metadata without duplicate alerts or restart actions.
+- Add agent capability `service_activation_v1` with gated remote configuration for two-way compatibility; old agents keep legacy semantics and previous-schema ingestion remains compatible.
+- Add migration 041, UI/API/MCP metadata display, documentation, tests including BackupHub lifecycle, and refresh patched Slim/Twig lock versions required by `composer audit`.
+
+
 ## 0.10.2
 
 - Add native MCP OAuth authorization code + PKCE S256, DCR, discovery, explicit administrator consent, access/refresh rotation and revocation.

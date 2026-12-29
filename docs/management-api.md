@@ -1,4 +1,4 @@
-# Management API and MCP — v0.10.2
+# Management API and MCP — v0.11.0
 
 MirvMon 0.10.0 provides 58 MCP tools and 59 REST operations with 26 independently selectable permissions. This guide describes the implemented monitoring-management surface; it is not a remote shell or an API for every administration screen.
 
