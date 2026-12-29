@@ -217,6 +217,32 @@ final class DashboardReadModelTest extends TestCase
         self::assertStringContainsString('Состояние сервисов', $servicesHtml);
         self::assertStringContainsString('/edit#services-monitoring', $servicesHtml);
 
+        self::$pdo?->exec(
+            "INSERT INTO service_status (
+                server_id, service_name, status, state_reason, load_state,
+                active_state, sub_state, unit_type, unit_result, unit_file_state,
+                triggered_by, activators
+             ) VALUES (
+                {$this->serverId}, 'backuphub-remote.service', 'waiting', 'waiting_socket',
+                'loaded', 'inactive', 'dead', 'oneshot', 'success', 'static',
+                '[\"backuphub-remote.socket\"]'::jsonb,
+                '[{\"name\":\"backuphub-remote.socket\",\"active_state\":\"active\",\"unit_file_state\":\"enabled\"}]'::jsonb
+             )"
+        );
+        $waitingDetail = $detailController->show(
+            $requestFactory->createServerRequest(
+                'GET',
+                'http://localhost/servers/' . $this->serverId . '?tab=services'
+            ),
+            $responseFactory->createResponse(),
+            ['id' => (string) $this->serverId]
+        );
+        $waitingHtml = (string) $waitingDetail->getBody();
+        self::assertSame(200, $waitingDetail->getStatusCode());
+        self::assertStringContainsString('ожидает активации', $waitingHtml);
+        self::assertStringContainsString('Ожидает активации по socket', $waitingHtml);
+        self::assertStringContainsString('backuphub-remote.socket', $waitingHtml);
+
         $eventsDetail = $detailController->show(
             $requestFactory->createServerRequest(
                 'GET',

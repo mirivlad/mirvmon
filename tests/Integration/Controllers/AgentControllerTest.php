@@ -326,6 +326,44 @@ SH
         self::assertStringNotContainsString($credential->token, (string) $response->getBody());
     }
 
+    public function testAgentConfigurationAdvertisesServiceActivationOnlyToCapableAgents(): void
+    {
+        $credential = $this->issuer->exchange(
+            $this->issuer->issueInstaller($this->serverId)
+        );
+        $request = (new ServerRequestFactory())
+            ->createServerRequest('GET', 'https://download.example/api/v1/agent/config')
+            ->withHeader('Authorization', 'Bearer ' . $credential->token);
+        $legacy = json_decode(
+            (string) $this->controller->getAgentConfig(
+                $request,
+                (new ResponseFactory())->createResponse(),
+                []
+            )->getBody(),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+        self::assertArrayNotHasKey('service_activation_v1', $legacy);
+
+        self::$pdo?->prepare(
+            "UPDATE servers
+             SET agent_capabilities = '[\"self_update_v1\",\"service_activation_v1\"]'::jsonb
+             WHERE id = :server_id"
+        )->execute(['server_id' => $this->serverId]);
+        $capable = json_decode(
+            (string) $this->controller->getAgentConfig(
+                $request,
+                (new ResponseFactory())->createResponse(),
+                []
+            )->getBody(),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+        self::assertTrue($capable['service_activation_v1']);
+    }
+
     public function testAgentConfigurationIncludesOnlyItsActiveUpdateCommand(): void
     {
         $credential = $this->issuer->exchange(

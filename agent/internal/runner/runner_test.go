@@ -73,6 +73,40 @@ func (recordingProbeExecutor) Execute(context.Context, []config.ProbeJob) []prot
 	}}
 }
 
+func TestServiceActivationCapabilityAndServerFlagGateMetadata(t *testing.T) {
+	queue := newRecordingQueue()
+	api := &fakeAPI{
+		outcome: transport.Retry,
+		remote:  config.Remote{ServiceActivationV1: true},
+	}
+	runner := newTestRunner(t, queue, api)
+
+	if err := runner.Cycle(context.Background()); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("got %v", err)
+	}
+	collector := runner.collector.(*recordingCollector)
+	if !collector.serviceMetadataEnabled {
+		t.Fatal("server flag was not applied to collector")
+	}
+	if queue.Len() != 1 {
+		t.Fatalf("queue len=%d", queue.Len())
+	}
+	var envelope protocol.Envelope
+	if err := json.Unmarshal(queue.items[0], &envelope); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, capability := range envelope.AgentCapabilities {
+		if capability == "service_activation_v1" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("missing service activation capability: %#v", envelope.AgentCapabilities)
+	}
+}
+
 func TestAuthenticationFailurePausesCollectionWithoutDroppingQueue(t *testing.T) {
 	api := &fakeAPI{outcome: transport.Authentication}
 	queue := newRecordingQueue(envelopeBytes("queued"))
@@ -220,7 +254,12 @@ func (api *fakeAPI) ReportUpdate(context.Context, update.Command, string, string
 }
 
 type recordingCollector struct {
-	calls int
+	calls                  int
+	serviceMetadataEnabled bool
+}
+
+func (collector *recordingCollector) SetServiceMetadataEnabled(enabled bool) {
+	collector.serviceMetadataEnabled = enabled
 }
 
 func (collector *recordingCollector) Collect(context.Context, bool) (protocol.Measurement, error) {

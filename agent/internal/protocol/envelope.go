@@ -40,13 +40,35 @@ var (
 	sampleIDPattern      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 )
 
+// SystemdActivator is a socket, timer, or path unit that can start a service.
+type SystemdActivator struct {
+	Name          string `json:"name"`
+	LoadState     string `json:"load_state,omitempty"`
+	ActiveState   string `json:"active_state,omitempty"`
+	SubState      string `json:"sub_state,omitempty"`
+	UnitFileState string `json:"unit_file_state,omitempty"`
+	Result        string `json:"result,omitempty"`
+}
+
+// SystemdState is bounded classification metadata reported by systemd agents.
+type SystemdState struct {
+	UnitType       string             `json:"unit_type,omitempty"`
+	Result         string             `json:"result,omitempty"`
+	ExecMainCode   string             `json:"exec_main_code,omitempty"`
+	ExecMainStatus string             `json:"exec_main_status,omitempty"`
+	UnitFileState  string             `json:"unit_file_state,omitempty"`
+	TriggeredBy    []string           `json:"triggered_by,omitempty"`
+	Activators     []SystemdActivator `json:"activators,omitempty"`
+}
+
 // ServiceState matches the strict server-side services object.
 type ServiceState struct {
-	Name        string `json:"name"`
-	Status      string `json:"status"`
-	LoadState   string `json:"load_state"`
-	ActiveState string `json:"active_state"`
-	SubState    string `json:"sub_state"`
+	Name        string        `json:"name"`
+	Status      string        `json:"status"`
+	LoadState   string        `json:"load_state"`
+	ActiveState string        `json:"active_state"`
+	SubState    string        `json:"sub_state"`
+	Systemd     *SystemdState `json:"systemd,omitempty"`
 }
 
 // Process is one item in a top-process list.
@@ -262,11 +284,35 @@ func validateServices(services []ServiceState) error {
 	for _, service := range services {
 		if !serviceNamePattern.MatchString(service.Name) ||
 			(service.Status != "running" && service.Status != "stopped" && service.Status != "unknown") ||
-			len(service.LoadState) > 50 || len(service.ActiveState) > 50 || len(service.SubState) > 50 {
+			len(service.LoadState) > 50 || len(service.ActiveState) > 50 || len(service.SubState) > 50 ||
+			(service.Systemd != nil && !validSystemdState(service.Systemd)) {
 			return ErrInvalidServices
 		}
 	}
 	return nil
+}
+
+func validSystemdState(state *SystemdState) bool {
+	if len(state.UnitType) > 50 || len(state.Result) > 50 ||
+		len(state.ExecMainCode) > 50 || len(state.ExecMainStatus) > 50 ||
+		len(state.UnitFileState) > 50 || len(state.TriggeredBy) > 16 ||
+		len(state.Activators) > 16 {
+		return false
+	}
+	for _, name := range state.TriggeredBy {
+		if !serviceNamePattern.MatchString(name) {
+			return false
+		}
+	}
+	for _, activator := range state.Activators {
+		if !serviceNamePattern.MatchString(activator.Name) ||
+			len(activator.LoadState) > 50 || len(activator.ActiveState) > 50 ||
+			len(activator.SubState) > 50 || len(activator.UnitFileState) > 50 ||
+			len(activator.Result) > 50 {
+			return false
+		}
+	}
+	return true
 }
 
 func validateSnapshot(snapshot *ProcessSnapshot) error {

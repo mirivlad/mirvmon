@@ -39,29 +39,31 @@ type ProbeJob struct {
 
 // Config is the validated local configuration used by every agent build.
 type Config struct {
-	APIURL                 string
-	ConfigURL              string
-	Token                  string
-	QueuePath              string
-	IntervalSeconds        int
-	VerifyTLS              bool
-	CollectProcessCommands bool
-	Enabled                bool
-	MonitorServices        []string
-	QueueLimit             int
-	ProbeRevision          string
-	ProbeJobs              []ProbeJob
+	APIURL                    string
+	ConfigURL                 string
+	Token                     string
+	QueuePath                 string
+	IntervalSeconds           int
+	VerifyTLS                 bool
+	CollectProcessCommands    bool
+	Enabled                   bool
+	MonitorServices           []string
+	QueueLimit                int
+	ServiceActivationMetadata bool
+	ProbeRevision             string
+	ProbeJobs                 []ProbeJob
 }
 
 // Remote is the supported response shape from GET /api/v1/agent/config.
 // Pointer scalars distinguish an omitted field from an explicit false or zero.
 type Remote struct {
-	Enabled         *bool           `json:"enabled"`
-	IntervalSeconds *int            `json:"interval_seconds"`
-	MonitorServices []string        `json:"monitor_services"`
-	UpdateCommand   *update.Command `json:"update_command,omitempty"`
-	ProbeRevision   string          `json:"probe_revision,omitempty"`
-	ProbeJobs       []ProbeJob      `json:"probe_jobs"`
+	Enabled             *bool           `json:"enabled"`
+	IntervalSeconds     *int            `json:"interval_seconds"`
+	MonitorServices     []string        `json:"monitor_services"`
+	ServiceActivationV1 bool            `json:"service_activation_v1"`
+	UpdateCommand       *update.Command `json:"update_command,omitempty"`
+	ProbeRevision       string          `json:"probe_revision,omitempty"`
+	ProbeJobs           []ProbeJob      `json:"probe_jobs"`
 }
 
 // Load decodes a UTF-8 JSON object and returns both recognised settings and
@@ -222,6 +224,7 @@ func ApplyRemote(configuration Config, remote Remote) (Config, bool) {
 	if remote.MonitorServices != nil {
 		updated.MonitorServices = append([]string(nil), remote.MonitorServices...)
 	}
+	updated.ServiceActivationMetadata = remote.ServiceActivationV1
 	if remote.ProbeJobs != nil {
 		updated.ProbeJobs = append([]ProbeJob(nil), remote.ProbeJobs...)
 		updated.ProbeRevision = remote.ProbeRevision

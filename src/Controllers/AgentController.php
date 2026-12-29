@@ -202,6 +202,9 @@ final class AgentController
         $capabilities = $this->decodeStringList(
             $config['agent_capabilities'] ?? '[]'
         );
+        if (in_array('service_activation_v1', $capabilities, true)) {
+            $payload['service_activation_v1'] = true;
+        }
         if (
             $this->websiteProbes !== null
             && in_array('website_probe_v1', $capabilities, true)

@@ -198,6 +198,8 @@ return [
     'server.services.request' => 'Запросить список сервисов',
     'server.services.save' => 'Сохранить конфигурацию',
     'server.services.running' => 'работает',
+    'server.services.waiting' => 'ожидает активации',
+    'server.services.disabled' => 'активатор отключён',
     'server.services.stopped' => 'остановлен',
     'server.services.unknown' => 'неизвестно',
     'server.thresholds.title' => 'Настройка порогов',

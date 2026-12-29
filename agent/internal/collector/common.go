@@ -4,6 +4,7 @@ package collector
 
 import (
 	"context"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -38,7 +39,7 @@ func (tracker *ServiceTracker) Changed(current []protocol.ServiceState) []protoc
 	changed := make([]protocol.ServiceState, 0, len(current))
 	for _, service := range current {
 		next[service.Name] = service
-		if prior, ok := tracker.previous[service.Name]; !ok || prior != service {
+		if prior, ok := tracker.previous[service.Name]; !ok || !reflect.DeepEqual(prior, service) {
 			changed = append(changed, service)
 		}
 	}
@@ -58,6 +59,15 @@ func (tracker *ServiceTracker) Changed(current []protocol.ServiceState) []protoc
 		return changed[left].Name < changed[right].Name
 	})
 	return changed
+}
+
+func withoutServiceMetadata(services []protocol.ServiceState) []protocol.ServiceState {
+	result := make([]protocol.ServiceState, len(services))
+	for index, service := range services {
+		service.Systemd = nil
+		result[index] = service
+	}
+	return result
 }
 
 func boundedMetrics(required map[string]float64, optional ...map[string]float64) map[string]float64 {

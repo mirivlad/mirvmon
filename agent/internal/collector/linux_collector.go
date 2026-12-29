@@ -29,11 +29,12 @@ type linuxSource struct {
 }
 
 type linuxCollector struct {
-	source         linuxSource
-	tracker        *ServiceTracker
-	mu             sync.Mutex
-	prior          *linuxCounters
-	priorProcesses map[int]linuxProcessUsage
+	source                 linuxSource
+	tracker                *ServiceTracker
+	mu                     sync.Mutex
+	prior                  *linuxCounters
+	priorProcesses         map[int]linuxProcessUsage
+	serviceMetadataEnabled bool
 }
 
 // New returns the production Linux implementation of Collector.
@@ -43,6 +44,14 @@ func New() Collector {
 
 func newLinuxCollector(source linuxSource) *linuxCollector {
 	return &linuxCollector{source: source, tracker: NewServiceTracker(), priorProcesses: make(map[int]linuxProcessUsage)}
+}
+
+// SetServiceMetadataEnabled controls whether extended systemd activation
+// metadata is included in reported service states.
+func (collector *linuxCollector) SetServiceMetadataEnabled(enabled bool) {
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	collector.serviceMetadataEnabled = enabled
 }
 
 func defaultLinuxSource() linuxSource {
@@ -83,7 +92,11 @@ func (collector *linuxCollector) Collect(context context.Context, includeCommand
 		return protocol.Measurement{}, err
 	}
 	processes := collector.collectProcesses(includeCommands)
-	services := collector.tracker.Changed(collector.collectServices(context))
+	reportedServices := collector.collectServices(context)
+	if !collector.serviceMetadataEnabled {
+		reportedServices = withoutServiceMetadata(reportedServices)
+	}
+	services := collector.tracker.Changed(reportedServices)
 
 	return protocol.Measurement{
 		OSVersion:       operatingSystem,

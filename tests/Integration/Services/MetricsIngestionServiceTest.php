@@ -356,6 +356,191 @@ final class MetricsIngestionServiceTest extends TestCase
         self::assertSame(2, $this->tableCount('notification_outbox'));
     }
 
+    public function testOnDemandSocketActivationClosesExistingFalseAlertAndDoesNotDuplicate(): void
+    {
+        self::$pdo?->prepare(
+            'INSERT INTO agent_configs (server_id, monitor_services)
+             VALUES (:server_id, CAST(:services AS jsonb))'
+        )->execute([
+            'server_id' => $this->serverId,
+            'services' => '["backuphub-remote.service","backuphub-storage.service"]',
+        ]);
+
+        // Old agent reports cleanly exited services as stopped and creates alerts.
+        $this->ingestion->ingest($this->envelope(
+            '20000000-0000-4000-8000-000000000020',
+            '2026-07-30T11:57:00Z',
+            ['cpu_load' => 10],
+            [
+                $this->service('stopped', 'backuphub-remote.service'),
+                $this->service('stopped', 'backuphub-storage.service'),
+            ]
+        ));
+        self::assertSame(2, $this->tableCount('alerts'));
+        self::assertSame(
+            '2',
+            (string) self::$pdo?->query(
+                "SELECT count(*) FROM alerts WHERE kind = 'service' AND resolved = FALSE"
+            )->fetchColumn()
+        );
+
+        $waiting = [
+            $this->systemdService('backuphub-remote.service'),
+            $this->systemdService('backuphub-storage.service'),
+        ];
+        $this->ingestion->ingest($this->envelope(
+            '20000000-0000-4000-8000-000000000021',
+            '2026-07-30T11:58:00Z',
+            ['cpu_load' => 11],
+            $waiting
+        ));
+        $this->ingestion->ingest($this->envelope(
+            '20000000-0000-4000-8000-000000000022',
+            '2026-07-30T11:58:30Z',
+            ['cpu_load' => 11],
+            $waiting
+        ));
+
+        self::assertSame(
+            '0',
+            (string) self::$pdo?->query(
+                "SELECT count(*) FROM alerts WHERE kind = 'service' AND resolved = FALSE"
+            )->fetchColumn()
+        );
+        self::assertSame(
+            '2',
+            (string) self::$pdo?->query(
+                "SELECT count(*) FROM alerts WHERE kind = 'service' AND resolved = TRUE"
+            )->fetchColumn()
+        );
+        $rows = self::$pdo?->query(
+            "SELECT service_name, status, state_reason, unit_type, unit_result,
+                    triggered_by::text, activators::text
+             FROM service_status
+             WHERE service_name IN ('backuphub-remote.service','backuphub-storage.service')
+             ORDER BY service_name"
+        )->fetchAll(PDO::FETCH_ASSOC);
+        self::assertIsArray($rows);
+        self::assertCount(2, $rows);
+        foreach ($rows as $row) {
+            self::assertSame('waiting', $row['status']);
+            self::assertSame('waiting_socket', $row['state_reason']);
+            self::assertSame('oneshot', $row['unit_type']);
+            self::assertSame('success', $row['unit_result']);
+            self::assertStringContainsString('.socket', (string) $row['triggered_by']);
+            self::assertStringContainsString('"active_state": "active"', (string) $row['activators']);
+        }
+        self::assertSame(4, $this->tableCount('notification_outbox'));
+    }
+
+    public function testRealFailuresAndDisabledActivatorTransitionsAreClassified(): void
+    {
+        self::$pdo?->prepare(
+            'INSERT INTO agent_configs (server_id, monitor_services)
+             VALUES (:server_id, CAST(:services AS jsonb))'
+        )->execute([
+            'server_id' => $this->serverId,
+            'services' => '["backup.service"]',
+        ]);
+
+        $disabled = $this->envelope(
+            '20000000-0000-4000-8000-000000000030',
+            '2026-07-30T11:57:00Z',
+            ['cpu_load' => 10],
+            [$this->systemdService('backup.service', [
+                'activators' => [$this->activator('backup.socket', 'inactive', 'loaded', 'disabled', 'dead')],
+            ])]
+        );
+        $this->ingestion->ingest($disabled);
+        self::assertSame(0, $this->tableCount('alerts'));
+        self::assertSame(
+            'disabled',
+            self::$pdo?->query(
+                "SELECT status FROM service_status WHERE service_name = 'backup.service'"
+            )->fetchColumn()
+        );
+
+        $brokenActivator = $this->envelope(
+            '20000000-0000-4000-8000-000000000031',
+            '2026-07-30T11:58:00Z',
+            ['cpu_load' => 11],
+            [$this->systemdService('backup.service', [
+                'activators' => [
+                    $this->activator('backup.socket', 'active', 'loaded', 'enabled', 'listening'),
+                    $this->activator('backup.timer', 'failed', 'loaded', 'enabled', 'failed'),
+                ],
+            ])]
+        );
+        $this->ingestion->ingest($brokenActivator);
+        $row = self::$pdo?->query(
+            "SELECT a.severity, a.resolved, s.status, s.state_reason
+             FROM alerts a
+             JOIN service_status s ON s.server_id = a.server_id AND s.service_name = a.subject
+             WHERE a.kind = 'service' AND a.subject = 'backup.service'"
+        )->fetch(PDO::FETCH_ASSOC);
+        self::assertIsArray($row);
+        self::assertSame('critical', $row['severity']);
+        self::assertFalse((bool) $row['resolved']);
+        self::assertSame('stopped', $row['status']);
+        self::assertSame('activator_failed', $row['state_reason']);
+
+        $healthy = $this->envelope(
+            '20000000-0000-4000-8000-000000000032',
+            '2026-07-30T11:59:00Z',
+            ['cpu_load' => 12],
+            [$this->systemdService('backup.service')]
+        );
+        $this->ingestion->ingest($healthy);
+        self::assertSame(
+            'true',
+            self::$pdo?->query(
+                "SELECT resolved::text FROM alerts WHERE kind = 'service' AND subject = 'backup.service'"
+            )->fetchColumn()
+        );
+        self::assertSame(
+            'waiting_socket',
+            self::$pdo?->query(
+                "SELECT state_reason FROM service_status WHERE service_name = 'backup.service'"
+            )->fetchColumn()
+        );
+    }
+
+    public function testLegacyUnknownServiceStatusRemainsWarningNotHealthy(): void
+    {
+        self::$pdo?->prepare(
+            'INSERT INTO agent_configs (server_id, monitor_services)
+             VALUES (:server_id, CAST(:services AS jsonb))'
+        )->execute([
+            'server_id' => $this->serverId,
+            'services' => '["legacy.service"]',
+        ]);
+        $legacy = [
+            'name' => 'legacy.service',
+            'status' => 'unknown',
+            'load_state' => '',
+            'active_state' => '',
+            'sub_state' => '',
+        ];
+        $this->ingestion->ingest($this->envelope(
+            '20000000-0000-4000-8000-000000000040',
+            '2026-07-30T11:58:00Z',
+            ['cpu_load' => 10],
+            [$legacy]
+        ));
+        self::assertSame(
+            'warning',
+            self::$pdo?->query(
+                "SELECT severity FROM alerts WHERE kind = 'service' AND subject = 'legacy.service'"
+            )->fetchColumn()
+        );
+        self::assertSame(
+            'unknown',
+            self::$pdo?->query(
+                "SELECT status FROM service_status WHERE service_name = 'legacy.service'"
+            )->fetchColumn()
+        );
+    }
+
     public function testProcessSnapshotIsStoredSeparatelyFromNumericMetrics(): void
     {
         $envelope = new MetricsEnvelope(
@@ -559,14 +744,57 @@ final class MetricsIngestionServiceTest extends TestCase
     }
 
     /** @return array<string, string> */
-    private function service(string $status): array
+    private function service(string $status, string $name = 'postgresql.service'): array
     {
         return [
-            'name' => 'postgresql.service',
+            'name' => $name,
             'status' => $status,
             'load_state' => 'loaded',
             'active_state' => $status === 'running' ? 'active' : 'inactive',
             'sub_state' => $status === 'running' ? 'running' : 'dead',
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $systemd
+     * @return array<string, mixed>
+     */
+    private function systemdService(string $name, array $systemd = []): array
+    {
+        $socketName = preg_replace('/\.service$/', '.socket', $name) ?? 'backup.socket';
+        return [
+            'name' => $name,
+            'status' => 'stopped',
+            'load_state' => 'loaded',
+            'active_state' => 'inactive',
+            'sub_state' => 'dead',
+            'systemd' => array_merge([
+                'unit_type' => 'oneshot',
+                'result' => 'success',
+                'exec_main_code' => '1',
+                'exec_main_status' => '0',
+                'unit_file_state' => 'static',
+                'triggered_by' => [$socketName],
+                'activators' => [$this->activator($socketName, 'active', 'loaded', 'enabled', 'listening')],
+            ], $systemd),
+        ];
+    }
+
+    /** @return array<string, string> */
+    private function activator(
+        string $name,
+        string $activeState,
+        string $loadState,
+        string $unitFileState,
+        string $subState
+    ): array {
+        return [
+            'name' => $name,
+            'load_state' => $loadState,
+            'active_state' => $activeState,
+            'sub_state' => $subState,
+            'unit_file_state' => $unitFileState,
+            'result' => 'success',
         ];
     }
 
