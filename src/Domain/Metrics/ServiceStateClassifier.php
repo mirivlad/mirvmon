@@ -40,10 +40,8 @@ final class ServiceStateClassifier
         $sub = strtolower(trim((string) ($service['sub_state'] ?? '')));
         $type = strtolower(trim((string) ($systemd['unit_type'] ?? '')));
         $result = strtolower(trim((string) ($systemd['result'] ?? '')));
-        $execCode = trim((string) ($systemd['exec_main_code'] ?? ''));
-        $execStatus = trim((string) ($systemd['exec_main_status'] ?? ''));
 
-        $failure = $this->serviceFailure($load, $active, $sub, $result, $execCode, $execStatus);
+        $failure = $this->serviceFailure($load, $active, $sub, $result);
         if ($failure !== null) {
             return ['status' => 'stopped', 'reason' => $failure];
         }
@@ -115,18 +113,13 @@ final class ServiceStateClassifier
         string $load,
         string $active,
         string $sub,
-        string $result,
-        string $execCode,
-        string $execStatus
+        string $result
     ): ?string {
         if (in_array($load, ['error', 'bad-setting'], true) || $active === 'failed' || $sub === 'failed') {
             return 'failed';
         }
         if ($result !== '' && $result !== 'success') {
             return 'result_failed';
-        }
-        if ($result === 'success' && $execCode === '1' && $execStatus !== '' && $execStatus !== '0') {
-            return 'unexpected_exit';
         }
         return null;
     }

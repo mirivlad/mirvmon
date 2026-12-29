@@ -532,6 +532,44 @@ final class MetricsIngestionServiceTest extends TestCase
         self::assertSame(1, $this->tableCount('alerts'));
     }
 
+    public function testSuccessfulOneshotWithNonZeroSuccessExitStatusDoesNotAlert(): void
+    {
+        self::$pdo?->prepare(
+            'INSERT INTO agent_configs (server_id, monitor_services)
+             VALUES (:server_id, CAST(:services AS jsonb))'
+        )->execute([
+            'server_id' => $this->serverId,
+            'services' => '["success-exit.service"]',
+        ]);
+        $this->ingestion->ingest($this->envelope(
+            '20000000-0000-4000-8000-000000000060',
+            '2026-07-30T11:57:00Z',
+            ['cpu_load' => 10],
+            [$this->systemdService('success-exit.service', [
+                'unit_type' => 'oneshot',
+                'result' => 'success',
+                'exec_main_code' => '1',
+                'exec_main_status' => '2',
+                'triggered_by' => [],
+                'activators' => [],
+            ])]
+        ));
+
+        self::assertSame(0, $this->tableCount('alerts'));
+        self::assertSame(
+            'waiting',
+            self::$pdo?->query(
+                "SELECT status FROM service_status WHERE service_name = 'success-exit.service'"
+            )->fetchColumn()
+        );
+        self::assertSame(
+            'oneshot_completed',
+            self::$pdo?->query(
+                "SELECT state_reason FROM service_status WHERE service_name = 'success-exit.service'"
+            )->fetchColumn()
+        );
+    }
+
     public function testLegacyUnknownServiceStatusRemainsWarningNotHealthy(): void
     {
         self::$pdo?->prepare(

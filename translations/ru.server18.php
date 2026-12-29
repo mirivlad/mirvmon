@@ -78,7 +78,6 @@ return [
     'server18.services.reason.activator_unknown' => 'Состояние активатора неизвестно',
     'server18.services.reason.failed' => 'Служба завершилась с ошибкой',
     'server18.services.reason.result_failed' => 'Последнее выполнение завершилось с ошибкой',
-    'server18.services.reason.unexpected_exit' => 'Неожиданный код выхода',
     'server18.services.reason.service_inactive' => 'Постоянно работающая служба остановлена',
     'server18.services.reason.missing_result' => 'Нет данных о результате последнего выполнения',
     'server18.services.reason.metadata_missing' => 'Нет метаданных systemd (старый агент)',

@@ -49,11 +49,20 @@ final class ServiceStateClassifierTest extends TestCase
                 $this->systemd(['result' => 'exit-code', 'exec_main_status' => '1'])
             ))
         );
+    }
+
+    public function testSuccessfulResultWithNonZeroSuccessExitStatusIsNotFailure(): void
+    {
         self::assertSame(
-            ['status' => 'stopped', 'reason' => 'unexpected_exit'],
+            ['status' => 'waiting', 'reason' => 'oneshot_completed'],
             $this->classifier->classify($this->service(
                 'stopped',
-                $this->systemd(['result' => 'success', 'exec_main_code' => '1', 'exec_main_status' => '7'])
+                $this->systemd([
+                    'unit_type' => 'oneshot',
+                    'result' => 'success',
+                    'exec_main_code' => '1',
+                    'exec_main_status' => '2',
+                ])
             ))
         );
     }

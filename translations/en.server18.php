@@ -78,7 +78,6 @@ return [
     'server18.services.reason.activator_unknown' => 'Activator state is unknown',
     'server18.services.reason.failed' => 'Service failed',
     'server18.services.reason.result_failed' => 'Last execution failed',
-    'server18.services.reason.unexpected_exit' => 'Unexpected exit code',
     'server18.services.reason.service_inactive' => 'Always-on service is stopped',
     'server18.services.reason.missing_result' => 'Last execution result is missing',
     'server18.services.reason.metadata_missing' => 'Systemd metadata is missing (legacy agent)',
