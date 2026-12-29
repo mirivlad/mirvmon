@@ -182,6 +182,16 @@ sudo sed -E \
 Remote config может менять `enabled`, `interval_seconds`, `monitor_services` и
 передавать строго типизированную команду self-update.
 
+Агент объявляет capability `service_activation_v1` и передаёт в
+`services[].systemd` метаданные активации systemd (`Type`, `Result`,
+`ExecMainCode`, `ExecMainStatus`, `UnitFileState`, `TriggeredBy` и состояния
+`socket`/`timer`/`path`-активаторов). Сервер возвращает remote-флаг
+`service_activation_v1: true` только агенту с этой capability; до его
+получения агент отправляет службы в прежнем формате, чтобы не ломать старый
+сервер со строгим декодером. Старые агенты без метаданных продолжают работать
+с прежней семантикой; подробности классификации — в
+[Мониторинге служб](services.md).
+
 Начиная с v0.9.0 агент также объявляет capability `website_probe_v1`. Только
 после того, как сервер увидел эту capability в metrics envelope, ответ
 `GET /api/v1/agent/config` может содержать `probe_revision` и `probe_jobs`.

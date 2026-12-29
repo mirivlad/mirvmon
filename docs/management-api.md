@@ -200,6 +200,10 @@ Metric history accepts a single named metric and one of 1h, 6h, 24h, 7d,
 30d, 90d, 1y, using the existing raw/hourly/daily repository aggregation.
 Metric types are paginated by integer ID (after); latest metrics, services
 and explicit thresholds by name (after_name). Pages are limited to 100.
+Service rows include the effective status and `state_reason` (`waiting`
+activation, disabled activator, failures, unknown/legacy metadata) plus bounded
+systemd activation metadata when reported by a capable agent; see
+[Мониторинг служб](services.md).
 Process snapshots return at most 100 records per top list and omit command
 lines. Agent settings are a read-only projection; no credential hashes or
 installer secrets are returned. Server object restrictions apply to all

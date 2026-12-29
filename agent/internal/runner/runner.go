@@ -205,6 +205,9 @@ func (runner *Runner) collectAndFlush(context context.Context) error {
 		Metrics:   map[string]float64{},
 	}
 	if hostDue {
+		if toggle, ok := runner.collector.(interface{ SetServiceMetadataEnabled(bool) }); ok {
+			toggle.SetServiceMetadataEnabled(runner.config.ServiceActivationMetadata)
+		}
 		collected, err := runner.collector.Collect(context, runner.config.CollectProcessCommands)
 		if err != nil {
 			runner.writeHealth("collection_error", err, false, false)
@@ -224,7 +227,7 @@ func (runner *Runner) collectAndFlush(context context.Context) error {
 	if err != nil {
 		return err
 	}
-	capabilities := []string{"self_update_v1"}
+	capabilities := []string{"self_update_v1", "service_activation_v1"}
 	if runner.probes != nil {
 		capabilities = append(capabilities, "website_probe_v1")
 	}

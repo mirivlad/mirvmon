@@ -137,6 +137,32 @@ final class MetricsValidatorTest extends TestCase
             },
             'invalid_service_status',
         ];
+        yield 'unknown systemd service field' => [
+            static function (array $payload): array {
+                $payload['services'][0]['systemd'] = ['unit_type' => 'oneshot', 'secret' => 'x'];
+                return $payload;
+            },
+            'unknown_service_systemd_field',
+        ];
+        yield 'invalid service activator name' => [
+            static function (array $payload): array {
+                $payload['services'][0]['systemd'] = [
+                    'unit_type' => 'oneshot',
+                    'activators' => [['name' => 'bad name!']],
+                ];
+                return $payload;
+            },
+            'invalid_service_systemd',
+        ];
+        yield 'too many service activators' => [
+            static function (array $payload): array {
+                $payload['services'][0]['systemd'] = [
+                    'activators' => array_fill(0, 17, ['name' => 'backup.socket']),
+                ];
+                return $payload;
+            },
+            'invalid_service_systemd',
+        ];
         yield 'oversized process snapshot' => [
             static function (array $payload): array {
                 $payload['process_snapshot']['top_cpu'][0]['command'] = str_repeat('x', 70000);
@@ -182,6 +208,35 @@ final class MetricsValidatorTest extends TestCase
                 'top_memory' => [],
             ],
         ];
+    }
+
+    public function testSystemdServiceMetadataIsOptionalNormalizedAndBounded(): void
+    {
+        $payload = $this->validPayload();
+        self::assertNull(
+            $this->validator->validate($payload, $this->now)->services[0]['systemd']
+        );
+
+        $payload['services'][0]['systemd'] = [
+            'unit_type' => 'oneshot',
+            'result' => 'success',
+            'exec_main_code' => '1',
+            'exec_main_status' => '0',
+            'unit_file_state' => 'static',
+            'triggered_by' => ['backup.socket'],
+            'activators' => [[
+                'name' => 'backup.socket',
+                'load_state' => 'loaded',
+                'active_state' => 'active',
+                'sub_state' => 'listening',
+                'unit_file_state' => 'enabled',
+                'result' => 'success',
+            ]],
+        ];
+        $systemd = $this->validator->validate($payload, $this->now)->services[0]['systemd'];
+        self::assertSame('oneshot', $systemd['unit_type']);
+        self::assertSame(['backup.socket'], $systemd['triggered_by']);
+        self::assertSame('listening', $systemd['activators'][0]['sub_state']);
     }
 
     public function testProbeOnlyEnvelopeIsAcceptedAndNormalized(): void

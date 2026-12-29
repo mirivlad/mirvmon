@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Domain\Metrics\AgentAuthenticationException;
 use App\Domain\Metrics\MetricsEnvelope;
+use App\Domain\Metrics\ServiceStateClassifier;
 use App\Repositories\AgentUpdateRepository;
 use App\Repositories\NotificationOutboxRepository;
 use DateTimeImmutable;
@@ -16,6 +17,9 @@ use Throwable;
 
 final class MetricsIngestionService
 {
+    private readonly ServiceStateClassifier $serviceClassifier;
+    private ?bool $serviceMetadataColumnsAvailable = null;
+
     public function __construct(
         private readonly PDO $pdo,
         private readonly ThresholdEvaluator $thresholdEvaluator,
@@ -23,7 +27,9 @@ final class MetricsIngestionService
         private readonly AgentUpdateRepository $agentUpdates,
         private readonly AgentVersionService $agentVersions,
         private readonly ?WebsiteProbeResultService $websiteProbes = null,
+        ?ServiceStateClassifier $serviceClassifier = null,
     ) {
+        $this->serviceClassifier = $serviceClassifier ?? new ServiceStateClassifier();
     }
 
     public function ingest(MetricsEnvelope $envelope): MetricsIngestionResult
@@ -514,6 +520,7 @@ final class MetricsIngestionService
         }
 
         $monitored = $this->monitoredServices($server['id']);
+        $metadataColumnsAvailable = $this->serviceMetadataColumnsAvailable();
         foreach ($envelope->services as $service) {
             $previous = $this->serviceStatus($server['id'], $service['name']);
             if (
@@ -523,46 +530,130 @@ final class MetricsIngestionService
                 continue;
             }
 
-            $statement = $this->pdo->prepare(
-                'INSERT INTO service_status (
-                    server_id,
-                    service_name,
-                    status,
-                    load_state,
-                    active_state,
-                    sub_state,
-                    updated_at
-                 ) VALUES (
-                    :server_id,
-                    :service_name,
-                    :status,
-                    :load_state,
-                    :active_state,
-                    :sub_state,
-                    :updated_at
-                 )
-                 ON CONFLICT (server_id, service_name) DO UPDATE SET
-                    status = EXCLUDED.status,
-                    load_state = EXCLUDED.load_state,
-                    active_state = EXCLUDED.active_state,
-                    sub_state = EXCLUDED.sub_state,
-                    updated_at = EXCLUDED.updated_at
-                 WHERE EXCLUDED.updated_at > service_status.updated_at'
-            );
-            $statement->execute([
-                'server_id' => $server['id'],
-                'service_name' => $service['name'],
-                'status' => $service['status'],
-                'load_state' => $service['load_state'],
-                'active_state' => $service['active_state'],
-                'sub_state' => $service['sub_state'],
-                'updated_at' => $this->timestamp($envelope->sampleTime),
-            ]);
+            if ($metadataColumnsAvailable) {
+                $classification = $this->serviceClassifier->classify($service);
+                $status = $classification['status'];
+                $reason = $classification['reason'];
+                $systemd = is_array($service['systemd'] ?? null) ? $service['systemd'] : null;
+            } else {
+                // During a rolling/DR window the previous schema is still in use.
+                $status = (string) $service['status'];
+                $reason = null;
+                $systemd = null;
+            }
+            $activators = is_array($systemd['activators'] ?? null) ? $systemd['activators'] : [];
+            $triggeredBy = is_array($systemd['triggered_by'] ?? null) ? $systemd['triggered_by'] : [];
+
+            if ($metadataColumnsAvailable) {
+                $statement = $this->pdo->prepare(
+                    'INSERT INTO service_status (
+                        server_id,
+                        service_name,
+                        status,
+                        state_reason,
+                        load_state,
+                        active_state,
+                        sub_state,
+                        unit_type,
+                        unit_result,
+                        exec_main_code,
+                        exec_main_status,
+                        unit_file_state,
+                        triggered_by,
+                        activators,
+                        updated_at
+                     ) VALUES (
+                        :server_id,
+                        :service_name,
+                        :status,
+                        :state_reason,
+                        :load_state,
+                        :active_state,
+                        :sub_state,
+                        :unit_type,
+                        :unit_result,
+                        :exec_main_code,
+                        :exec_main_status,
+                        :unit_file_state,
+                        CAST(:triggered_by AS jsonb),
+                        CAST(:activators AS jsonb),
+                        :updated_at
+                     )
+                     ON CONFLICT (server_id, service_name) DO UPDATE SET
+                        status = EXCLUDED.status,
+                        state_reason = EXCLUDED.state_reason,
+                        load_state = EXCLUDED.load_state,
+                        active_state = EXCLUDED.active_state,
+                        sub_state = EXCLUDED.sub_state,
+                        unit_type = EXCLUDED.unit_type,
+                        unit_result = EXCLUDED.unit_result,
+                        exec_main_code = EXCLUDED.exec_main_code,
+                        exec_main_status = EXCLUDED.exec_main_status,
+                        unit_file_state = EXCLUDED.unit_file_state,
+                        triggered_by = EXCLUDED.triggered_by,
+                        activators = EXCLUDED.activators,
+                        updated_at = EXCLUDED.updated_at
+                     WHERE EXCLUDED.updated_at > service_status.updated_at'
+                );
+                $statement->execute([
+                    'server_id' => $server['id'],
+                    'service_name' => $service['name'],
+                    'status' => $status,
+                    'state_reason' => $reason,
+                    'load_state' => $service['load_state'] ?? '',
+                    'active_state' => $service['active_state'] ?? '',
+                    'sub_state' => $service['sub_state'] ?? '',
+                    'unit_type' => $systemd['unit_type'] ?? null,
+                    'unit_result' => $systemd['result'] ?? null,
+                    'exec_main_code' => $systemd['exec_main_code'] ?? null,
+                    'exec_main_status' => $systemd['exec_main_status'] ?? null,
+                    'unit_file_state' => $systemd['unit_file_state'] ?? null,
+                    'triggered_by' => json_encode($triggeredBy, JSON_THROW_ON_ERROR),
+                    'activators' => json_encode($activators, JSON_THROW_ON_ERROR),
+                    'updated_at' => $this->timestamp($envelope->sampleTime),
+                ]);
+            } else {
+                $statement = $this->pdo->prepare(
+                    'INSERT INTO service_status (
+                        server_id,
+                        service_name,
+                        status,
+                        load_state,
+                        active_state,
+                        sub_state,
+                        updated_at
+                     ) VALUES (
+                        :server_id,
+                        :service_name,
+                        :status,
+                        :load_state,
+                        :active_state,
+                        :sub_state,
+                        :updated_at
+                     )
+                     ON CONFLICT (server_id, service_name) DO UPDATE SET
+                        status = EXCLUDED.status,
+                        load_state = EXCLUDED.load_state,
+                        active_state = EXCLUDED.active_state,
+                        sub_state = EXCLUDED.sub_state,
+                        updated_at = EXCLUDED.updated_at
+                     WHERE EXCLUDED.updated_at > service_status.updated_at'
+                );
+                $statement->execute([
+                    'server_id' => $server['id'],
+                    'service_name' => $service['name'],
+                    'status' => $status,
+                    'load_state' => $service['load_state'] ?? '',
+                    'active_state' => $service['active_state'] ?? '',
+                    'sub_state' => $service['sub_state'] ?? '',
+                    'updated_at' => $this->timestamp($envelope->sampleTime),
+                ]);
+            }
 
             if (!in_array($service['name'], $monitored, true)) {
                 continue;
             }
-            if ($previous !== null && $previous['status'] === $service['status']) {
+            if ($previous !== null && $previous['status'] === $status) {
                 continue;
             }
 
@@ -572,24 +663,25 @@ final class MetricsIngestionService
                 null,
                 $service['name']
             );
-            if ($service['status'] === 'running') {
+            if (in_array($status, ['running', 'waiting', 'disabled'], true)) {
                 if ($active !== null) {
                     $this->resolveServiceAlert(
                         $active,
                         $server,
                         $service['name'],
+                        $status,
                         $envelope
                     );
                 }
                 continue;
             }
 
-            $severity = $service['status'] === 'stopped' ? 'critical' : 'warning';
+            $severity = $status === 'stopped' ? 'critical' : 'warning';
             if ($active === null) {
                 $this->createServiceAlert(
                     $server,
                     $service['name'],
-                    $service['status'],
+                    $status,
                     $severity,
                     $envelope
                 );
@@ -617,6 +709,26 @@ final class MetricsIngestionService
             'server_id' => $server['id'],
             'sample_time' => $this->timestamp($envelope->sampleTime),
         ]);
+    }
+
+    private function serviceMetadataColumnsAvailable(): bool
+    {
+        if ($this->serviceMetadataColumnsAvailable !== null) {
+            return $this->serviceMetadataColumnsAvailable;
+        }
+        $statement = $this->pdo->query(
+            "SELECT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'service_status'
+                  AND column_name = 'state_reason'
+             )"
+        );
+        $this->serviceMetadataColumnsAvailable = $statement !== false
+            && (bool) $statement->fetchColumn();
+
+        return $this->serviceMetadataColumnsAvailable;
     }
 
     /** @return list<string> */
@@ -860,6 +972,7 @@ final class MetricsIngestionService
         array $active,
         array $server,
         string $serviceName,
+        string $status,
         MetricsEnvelope $envelope
     ): void {
         $statement = $this->pdo->prepare(
@@ -872,7 +985,7 @@ final class MetricsIngestionService
             'recovered',
             $server,
             $serviceName,
-            'running',
+            $status,
             (string) $active['severity'],
             $envelope
         );

@@ -82,17 +82,46 @@ final class MetricsController
             'SELECT
                 service_name,
                 status,
+                state_reason,
                 load_state,
                 active_state,
                 sub_state,
+                unit_type,
+                unit_result,
+                exec_main_code,
+                exec_main_status,
+                unit_file_state,
+                triggered_by,
+                activators,
                 updated_at
              FROM service_status
              WHERE server_id = :server_id
              ORDER BY service_name'
         );
         $statement->execute(['server_id' => $serverId]);
+        $services = $statement->fetchAll();
+        foreach ($services as &$service) {
+            $service['triggered_by'] = $this->decodeJsonList($service['triggered_by'] ?? null);
+            $service['activators'] = $this->decodeJsonList($service['activators'] ?? null);
+        }
+        unset($service);
 
-        return $this->json($response, ['services' => $statement->fetchAll()]);
+        return $this->json($response, ['services' => $services]);
+    }
+
+    /** @return list<mixed> */
+    private function decodeJsonList(mixed $value): array
+    {
+        if (!is_string($value)) {
+            return [];
+        }
+        try {
+            $decoded = json_decode($value, true, 64, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return [];
+        }
+
+        return is_array($decoded) ? array_values($decoded) : [];
     }
 
     /** @param array<string, string> $args */

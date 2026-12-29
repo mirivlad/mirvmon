@@ -72,9 +72,18 @@ final class ServerDiagnostics
     /** @return array<string,mixed> */
     private function services(int $id, string $after, int $limit): array
     {
-        $stmt = $this->pdo->prepare('SELECT service_name,status,load_state,active_state,sub_state,updated_at FROM service_status WHERE server_id=:id AND service_name>:after ORDER BY service_name LIMIT '.$limit);
+        $stmt = $this->pdo->prepare('SELECT service_name,status,state_reason,load_state,active_state,sub_state,unit_type,unit_result,exec_main_code,exec_main_status,unit_file_state,triggered_by,activators,updated_at FROM service_status WHERE server_id=:id AND service_name>:after ORDER BY service_name LIMIT '.$limit);
         $stmt->execute(['id'=>$id,'after'=>$after]);
         $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($items as &$item) {
+            foreach (['triggered_by', 'activators'] as $field) {
+                $decoded = is_string($item[$field] ?? null)
+                    ? json_decode((string)$item[$field], true)
+                    : [];
+                $item[$field] = is_array($decoded) ? array_values($decoded) : [];
+            }
+        }
+        unset($item);
         return ['items'=>$items,'next_after_name'=>count($items)===$limit ? $items[array_key_last($items)]['service_name'] : null];
     }
 

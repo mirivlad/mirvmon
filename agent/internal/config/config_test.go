@@ -97,6 +97,27 @@ func TestLoadAcceptsLegacyNullMonitorServicesAndWriteAtomicNormalizesIt(t *testi
 	}
 }
 
+func TestApplyRemoteControlsServiceActivationMetadataAndDefaultsOff(t *testing.T) {
+	configuration := Config{
+		APIURL:          "https://monitor.example/api/v1/metrics",
+		ConfigURL:       "https://monitor.example/api/v1/agent/config",
+		Token:           validToken,
+		QueuePath:       "/var/lib/mirvmon-agent/queue.json",
+		IntervalSeconds: 60,
+		VerifyTLS:       true,
+		Enabled:         true,
+		QueueLimit:      1000,
+	}
+	updated, ok := ApplyRemote(configuration, Remote{ServiceActivationV1: true})
+	if !ok || !updated.ServiceActivationMetadata {
+		t.Fatalf("metadata flag was not enabled: %#v", updated)
+	}
+	disabled, ok := ApplyRemote(updated, Remote{})
+	if !ok || disabled.ServiceActivationMetadata {
+		t.Fatalf("omitted server flag did not disable metadata: %#v", disabled)
+	}
+}
+
 func TestLoadRejectsUnsafeEndpointAndWriteAtomicKeepsUnknownValues(t *testing.T) {
 	directory := t.TempDir()
 	unsafePath := filepath.Join(directory, "unsafe.json")

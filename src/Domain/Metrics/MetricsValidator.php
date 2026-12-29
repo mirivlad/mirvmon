@@ -30,6 +30,24 @@ final class MetricsValidator
         'load_state',
         'active_state',
         'sub_state',
+        'systemd',
+    ];
+    private const SYSTEMD_FIELDS = [
+        'unit_type',
+        'result',
+        'exec_main_code',
+        'exec_main_status',
+        'unit_file_state',
+        'triggered_by',
+        'activators',
+    ];
+    private const ACTIVATOR_FIELDS = [
+        'name',
+        'load_state',
+        'active_state',
+        'sub_state',
+        'unit_file_state',
+        'result',
     ];
     private const SNAPSHOT_FIELDS = ['top_cpu', 'top_memory'];
     private const PROCESS_FIELDS = ['pid', 'name', 'command', 'value'];
@@ -241,7 +259,23 @@ final class MetricsValidator
      *     status: 'running'|'stopped'|'unknown',
      *     load_state: string,
      *     active_state: string,
-     *     sub_state: string
+     *     sub_state: string,
+     *     systemd: array{
+     *         unit_type: string,
+     *         result: string,
+     *         exec_main_code: string,
+     *         exec_main_status: string,
+     *         unit_file_state: string,
+     *         triggered_by: list<string>,
+     *         activators: list<array{
+     *             name: string,
+     *             load_state: string,
+     *             active_state: string,
+     *             sub_state: string,
+     *             unit_file_state: string,
+     *             result: string
+     *         }>
+     *     }|null
      * }>
      */
     private function services(mixed $value): array
@@ -292,10 +326,92 @@ final class MetricsValidator
                     50,
                     'invalid_service_state'
                 ),
+                'systemd' => $this->serviceSystemd($service['systemd'] ?? null),
             ];
         }
 
         return $services;
+    }
+
+    /**
+     * @return array{
+     *     unit_type: string,
+     *     result: string,
+     *     exec_main_code: string,
+     *     exec_main_status: string,
+     *     unit_file_state: string,
+     *     triggered_by: list<string>,
+     *     activators: list<array{
+     *         name: string,
+     *         load_state: string,
+     *         active_state: string,
+     *         sub_state: string,
+     *         unit_file_state: string,
+     *         result: string
+     *     }>
+     * }|null
+     */
+    private function serviceSystemd(mixed $value): ?array
+    {
+        if ($value === null) {
+            return null;
+        }
+        if (!is_array($value) || array_is_list($value)) {
+            throw new MetricsValidationException('invalid_service_systemd');
+        }
+        $this->rejectUnknownFields($value, self::SYSTEMD_FIELDS, 'unknown_service_systemd_field');
+
+        $triggeredBy = $value['triggered_by'] ?? [];
+        if (!is_array($triggeredBy) || !array_is_list($triggeredBy) || count($triggeredBy) > 16) {
+            throw new MetricsValidationException('invalid_service_systemd');
+        }
+        $triggeredNames = [];
+        foreach ($triggeredBy as $name) {
+            if (
+                !is_string($name)
+                || preg_match('/^[A-Za-z0-9_.@:-]{1,255}$/', $name) !== 1
+            ) {
+                throw new MetricsValidationException('invalid_service_systemd');
+            }
+            $triggeredNames[] = $name;
+        }
+
+        $activatorsValue = $value['activators'] ?? [];
+        if (!is_array($activatorsValue) || !array_is_list($activatorsValue) || count($activatorsValue) > 16) {
+            throw new MetricsValidationException('invalid_service_systemd');
+        }
+        $activators = [];
+        foreach ($activatorsValue as $activator) {
+            if (!is_array($activator) || array_is_list($activator)) {
+                throw new MetricsValidationException('invalid_service_systemd');
+            }
+            $this->rejectUnknownFields($activator, self::ACTIVATOR_FIELDS, 'unknown_service_activator_field');
+            $name = $activator['name'] ?? null;
+            if (
+                !is_string($name)
+                || preg_match('/^[A-Za-z0-9_.@:-]{1,255}$/', $name) !== 1
+            ) {
+                throw new MetricsValidationException('invalid_service_systemd');
+            }
+            $activators[] = [
+                'name' => $name,
+                'load_state' => $this->boundedString($activator['load_state'] ?? '', 50, 'invalid_service_systemd'),
+                'active_state' => $this->boundedString($activator['active_state'] ?? '', 50, 'invalid_service_systemd'),
+                'sub_state' => $this->boundedString($activator['sub_state'] ?? '', 50, 'invalid_service_systemd'),
+                'unit_file_state' => $this->boundedString($activator['unit_file_state'] ?? '', 50, 'invalid_service_systemd'),
+                'result' => $this->boundedString($activator['result'] ?? '', 50, 'invalid_service_systemd'),
+            ];
+        }
+
+        return [
+            'unit_type' => $this->boundedString($value['unit_type'] ?? '', 50, 'invalid_service_systemd'),
+            'result' => $this->boundedString($value['result'] ?? '', 50, 'invalid_service_systemd'),
+            'exec_main_code' => $this->boundedString($value['exec_main_code'] ?? '', 50, 'invalid_service_systemd'),
+            'exec_main_status' => $this->boundedString($value['exec_main_status'] ?? '', 50, 'invalid_service_systemd'),
+            'unit_file_state' => $this->boundedString($value['unit_file_state'] ?? '', 50, 'invalid_service_systemd'),
+            'triggered_by' => $triggeredNames,
+            'activators' => $activators,
+        ];
     }
 
     /**

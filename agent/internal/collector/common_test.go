@@ -22,6 +22,31 @@ func TestServiceTrackerReportsInitialStateThenChanges(t *testing.T) {
 	}
 }
 
+func TestServiceTrackerDetectsSystemdMetadataChanges(t *testing.T) {
+	tracker := NewServiceTracker()
+	first := []protocol.ServiceState{{
+		Name: "backup.service", Status: "stopped", ActiveState: "inactive", SubState: "dead",
+		Systemd: &protocol.SystemdState{Result: "success"},
+	}}
+	if got := tracker.Changed(first); len(got) != 1 {
+		t.Fatalf("first=%v", got)
+	}
+	same := []protocol.ServiceState{{
+		Name: "backup.service", Status: "stopped", ActiveState: "inactive", SubState: "dead",
+		Systemd: &protocol.SystemdState{Result: "success"},
+	}}
+	if got := tracker.Changed(same); len(got) != 0 {
+		t.Fatalf("unchanged metadata emitted: %v", got)
+	}
+	changed := []protocol.ServiceState{{
+		Name: "backup.service", Status: "stopped", ActiveState: "inactive", SubState: "dead",
+		Systemd: &protocol.SystemdState{Result: "exit-code"},
+	}}
+	if got := tracker.Changed(changed); len(got) != 1 {
+		t.Fatalf("changed metadata=%v", got)
+	}
+}
+
 func TestBoundedMetricsRetainsRequiredValuesThenUsesSortedOptionalNames(t *testing.T) {
 	required := map[string]float64{"cpu_load": 1, "uptime": 2}
 	optional := make(map[string]float64)

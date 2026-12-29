@@ -92,6 +92,49 @@ func TestNewEnvelopeRejectsInvalidFieldsAndLimits(t *testing.T) {
 	}
 }
 
+func TestNewEnvelopeAcceptsBoundedSystemdServiceMetadata(t *testing.T) {
+	measurement := Measurement{
+		OSVersion: "Debian 13",
+		Metrics:   map[string]float64{"cpu_load": 1},
+		Services: []ServiceState{{
+			Name: "backup.service", Status: "stopped", LoadState: "loaded",
+			ActiveState: "inactive", SubState: "dead",
+			Systemd: &SystemdState{
+				UnitType: "oneshot", Result: "success", ExecMainCode: "1", ExecMainStatus: "0",
+				TriggeredBy: []string{"backup.socket"},
+				Activators: []SystemdActivator{{
+					Name: "backup.socket", LoadState: "loaded", ActiveState: "active",
+					SubState: "listening", UnitFileState: "enabled", Result: "success",
+				}},
+			},
+		}},
+	}
+	envelope, err := NewEnvelope(
+		testToken, "1.2.0", "linux-amd64", []string{"self_update_v1", "service_activation_v1"},
+		measurement, time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC),
+		"018f47a2-8e4c-7d0a-8d8b-45de8fd746a1",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(encoded, []byte(`"systemd":{"unit_type":"oneshot"`)) {
+		t.Fatalf("systemd metadata missing from envelope: %s", encoded)
+	}
+
+	measurement.Services[0].Systemd.Activators[0].Name = "bad name!"
+	if _, err := NewEnvelope(
+		testToken, "1.2.0", "linux-amd64", []string{"self_update_v1"},
+		measurement, time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC),
+		"018f47a2-8e4c-7d0a-8d8b-45de8fd746a1",
+	); !errors.Is(err, ErrInvalidServices) {
+		t.Fatalf("got %v, want ErrInvalidServices", err)
+	}
+}
+
 func TestEnvelopeMetadataAndTokenTransformsPreserveSampleIdentity(t *testing.T) {
 	raw := []byte(`{"version":2,"sample_id":"018f47a2-8e4c-7d0a-8d8b-45de8fd746a1","sample_time":"2026-08-12T12:00:00Z","token":"old","metrics":{"cpu_load":1}}`)
 

@@ -198,6 +198,8 @@ return [
     'server.services.request' => 'Request service list',
     'server.services.save' => 'Save configuration',
     'server.services.running' => 'running',
+    'server.services.waiting' => 'waiting for activation',
+    'server.services.disabled' => 'activator disabled',
     'server.services.stopped' => 'stopped',
     'server.services.unknown' => 'unknown',
     'server.thresholds.title' => 'Threshold settings',

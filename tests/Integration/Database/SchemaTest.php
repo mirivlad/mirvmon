@@ -36,6 +36,7 @@ final class SchemaTest extends TestCase
         self::assertFileExists(dirname(__DIR__, 3) . '/migrations/028_website_check_job_terminal.sql');
         self::assertFileExists(dirname(__DIR__, 3) . '/migrations/029_public_status_page.sql');
         self::assertFileExists(dirname(__DIR__, 3) . '/migrations/030_observation_assessments.sql');
+        self::assertFileExists(dirname(__DIR__, 3) . '/migrations/041_service_activation_metadata.sql');
 
         if (getenv('TEST_DB_HOST') === false) {
             self::markTestSkipped('Set TEST_DB_* to run the TimescaleDB integration suite.');
@@ -232,7 +233,7 @@ final class SchemaTest extends TestCase
         self::assertSame([], $migrator->migrate());
 
         $count = self::$pdo?->query('SELECT count(*) FROM schema_migrations')->fetchColumn();
-        self::assertSame('40', (string) $count);
+        self::assertSame('41', (string) $count);
     }
 
     public function testCentralWebsiteProbeCannotBeDisabled(): void

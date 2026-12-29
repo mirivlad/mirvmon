@@ -197,7 +197,7 @@
                             <input class="form-check-input mt-1" type="checkbox" id="service_{{ loop.index }}" name="services[]" value="{{ service.service_name }}" {% if service.service_name in monitor_services %}checked{% endif %}>
                             <span class="flex-grow-1 min-w-0">
                                 <span class="d-block"><code>{{ service.service_name }}</code></span>
-                                <span class="small {{ service.status == 'running' ? 'text-success' : (service.status == 'stopped' ? 'text-danger' : 'text-warning') }}">{{ t('server.services.' ~ service.status) }}</span>
+                                <span class="small {{ service.status == 'running' ? 'text-success' : (service.status in ['waiting', 'disabled'] ? 'text-muted' : (service.status == 'stopped' ? 'text-danger' : 'text-warning')) }}">{{ t('server.services.' ~ service.status) }}</span>
                             </span>
                         </label>
                     </div>

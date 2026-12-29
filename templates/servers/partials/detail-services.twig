@@ -14,19 +14,31 @@
 <div class="alert alert-info"><i class="fas fa-circle-info me-1" aria-hidden="true"></i>{{ t('server.services.no_list') }}</div>
 {% else %}
     {% set runningServices = allServices|filter(s => s.status == 'running') %}
+    {% set waitingServices = allServices|filter(s => s.status == 'waiting') %}
+    {% set disabledServices = allServices|filter(s => s.status == 'disabled') %}
     {% set stoppedServices = allServices|filter(s => s.status == 'stopped') %}
-    {% set unknownServices = allServices|filter(s => s.status != 'running' and s.status != 'stopped') %}
+    {% set unknownServices = allServices|filter(s => s.status not in ['running', 'waiting', 'disabled', 'stopped']) %}
 
     <div class="row g-3 mb-3">
-        {% for key, collection in {running: runningServices, stopped: stoppedServices, unknown: unknownServices} %}
-        <div class="col-md-4">
+        {% for key, collection in {running: runningServices, waiting: waitingServices, disabled: disabledServices, stopped: stoppedServices, unknown: unknownServices} %}
+        <div class="col-6 col-lg">
             <div class="card h-100">
                 <div class="card-body d-flex align-items-center justify-content-between">
                     <div>
                         <div class="small text-muted">{{ t('server18.services.' ~ key) }}</div>
                         <div class="h4 mb-0">{{ collection|length }}</div>
                     </div>
-                    <i class="fas {{ key == 'running' ? 'fa-circle-check text-success' : (key == 'stopped' ? 'fa-circle-xmark text-danger' : 'fa-circle-question text-warning') }} fa-2x" aria-hidden="true"></i>
+                    {% if key == 'running' %}
+                        <i class="fas fa-circle-check text-success fa-2x" aria-hidden="true"></i>
+                    {% elseif key == 'waiting' %}
+                        <i class="fas fa-clock text-info fa-2x" aria-hidden="true"></i>
+                    {% elseif key == 'disabled' %}
+                        <i class="fas fa-circle-pause text-secondary fa-2x" aria-hidden="true"></i>
+                    {% elseif key == 'stopped' %}
+                        <i class="fas fa-circle-xmark text-danger fa-2x" aria-hidden="true"></i>
+                    {% else %}
+                        <i class="fas fa-circle-question text-warning fa-2x" aria-hidden="true"></i>
+                    {% endif %}
                 </div>
             </div>
         </div>
@@ -51,6 +63,10 @@
                             <td>
                                 {% if service.status == 'running' %}
                                     <span class="badge text-bg-success">{{ t('server.services.running') }}</span>
+                                {% elseif service.status == 'waiting' %}
+                                    <span class="badge text-bg-info">{{ t('server.services.waiting') }}</span>
+                                {% elseif service.status == 'disabled' %}
+                                    <span class="badge text-bg-secondary">{{ t('server.services.disabled') }}</span>
                                 {% elseif service.status == 'stopped' %}
                                     <span class="badge text-bg-danger">{{ t('server.services.stopped') }}</span>
                                 {% else %}
@@ -65,8 +81,20 @@
                                 {% endif %}
                             </td>
                             <td class="small text-muted">
+                                {% if service.state_reason %}
+                                    <div class="text-body">{{ t('server18.services.reason.' ~ service.state_reason) }}</div>
+                                {% endif %}
                                 {{ t('server.services.load') }}: {{ service.load_state|default('—') }}<br>
                                 {{ t('server.services.active') }}: {{ service.active_state|default('—') }}{% if service.sub_state %} · {{ service.sub_state }}{% endif %}
+                                {% if service.unit_type %}<br>{{ t('server18.services.type') }}: {{ service.unit_type }}{% endif %}
+                                {% if service.unit_result %}<br>{{ t('server18.services.result') }}: {{ service.unit_result }}{% endif %}
+                                {% if service.unit_file_state %}<br>{{ t('server18.services.unit_file_state') }}: {{ service.unit_file_state }}{% endif %}
+                                {% if service.activators is not empty %}
+                                    <br>{{ t('server18.services.activators') }}:
+                                    {% for activator in service.activators %}
+                                        <code>{{ activator.name }}</code> {{ activator.active_state|default('—') }}{% if activator.unit_file_state %}/{{ activator.unit_file_state }}{% endif %}{% if not loop.last %}, {% endif %}
+                                    {% endfor %}
+                                {% endif %}
                             </td>
                             <td class="small text-nowrap">{% if service.updated_at %}{{ service.updated_at|date('d.m.Y H:i:s') }}{% else %}—{% endif %}</td>
                         </tr>

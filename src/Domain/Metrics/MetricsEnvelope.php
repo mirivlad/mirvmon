@@ -15,7 +15,8 @@ final readonly class MetricsEnvelope
      *     status: 'running'|'stopped'|'unknown',
      *     load_state: string,
      *     active_state: string,
-     *     sub_state: string
+     *     sub_state: string,
+     *     systemd: array<string, mixed>|null
      * }> $services
      * @param array{
      *     top_cpu: list<array{pid: int, name: string, command: string, value: float}>,
