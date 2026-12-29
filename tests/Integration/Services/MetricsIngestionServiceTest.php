@@ -505,6 +505,33 @@ final class MetricsIngestionServiceTest extends TestCase
         );
     }
 
+    public function testPreviousSchemaWithoutServiceMetadataColumnsStillIngestsServices(): void
+    {
+        self::$pdo?->exec('ALTER TABLE service_status DROP COLUMN state_reason');
+        self::$pdo?->prepare(
+            'INSERT INTO agent_configs (server_id, monitor_services)
+             VALUES (:server_id, CAST(:services AS jsonb))'
+        )->execute([
+            'server_id' => $this->serverId,
+            'services' => '["postgresql.service"]',
+        ]);
+
+        $this->ingestion->ingest($this->envelope(
+            '20000000-0000-4000-8000-000000000050',
+            '2026-07-30T11:58:00Z',
+            ['cpu_load' => 10],
+            [$this->service('stopped')]
+        ));
+
+        self::assertSame(
+            'stopped',
+            self::$pdo?->query(
+                "SELECT status FROM service_status WHERE service_name = 'postgresql.service'"
+            )->fetchColumn()
+        );
+        self::assertSame(1, $this->tableCount('alerts'));
+    }
+
     public function testLegacyUnknownServiceStatusRemainsWarningNotHealthy(): void
     {
         self::$pdo?->prepare(
