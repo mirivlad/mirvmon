@@ -99,6 +99,7 @@ final class AppFactory
             $group->get('/api/servers/{id}/metrics', self::controller($container, MetricsApiController::class, 'getServerMetrics'));
             $group->get('/api/v1/agent/{id}/services', self::controller($container, MetricsController::class, 'getServices'));
             $group->get('/api/v1/agent/{id}/processes', self::controller($container, MetricsController::class, 'getProcesses'));
+            $group->get('/api/v1/agent/{id}/storage-health', self::controller($container, MetricsController::class, 'getStorageHealth'));
 
             $group->get('/groups', self::controller($container, GroupController::class, 'index'));
             $group->get('/groups/create', self::controller($container, GroupController::class, 'create'))->add($admin);

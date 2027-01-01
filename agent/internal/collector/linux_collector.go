@@ -5,6 +5,7 @@ package collector
 import (
 	"context"
 	"os"
+	"os/exec"
 	"sync"
 	"syscall"
 	"time"
@@ -19,13 +20,17 @@ type filesystemStats struct {
 }
 
 type linuxSource struct {
-	root     string
-	readFile func(string) ([]byte, error)
-	readDir  func(string) ([]os.DirEntry, error)
-	statFS   func(string) (filesystemStats, error)
-	command  func(context.Context, string, ...string) (string, error)
-	sleep    func(time.Duration)
-	now      func() time.Time
+	root          string
+	readFile      func(string) ([]byte, error)
+	readDir       func(string) ([]os.DirEntry, error)
+	statFS        func(string) (filesystemStats, error)
+	command       func(context.Context, string, ...string) (string, error)
+	lookPath      func(string) (string, error)
+	smartctl      func(context.Context, string) (string, string, error)
+	sleep         func(time.Duration)
+	now           func() time.Time
+	storageBudget time.Duration
+	smartTimeout  time.Duration
 }
 
 type linuxCollector struct {
@@ -69,9 +74,11 @@ func defaultLinuxSource() linuxSource {
 				BlockSize:       uint64(statistics.Bsize),
 			}, nil
 		},
-		command: runCommand,
-		sleep:   time.Sleep,
-		now:     time.Now,
+		command:  runCommand,
+		lookPath: exec.LookPath,
+		smartctl: runSmartctl,
+		sleep:    time.Sleep,
+		now:      time.Now,
 	}
 }
 

@@ -14,13 +14,14 @@ final class ServerStructureContractTest extends TestCase
             dirname(__DIR__, 2) . '/templates/servers/detail.twig'
         );
 
-        foreach (['overview', 'metrics', 'services', 'events', 'agent'] as $tab) {
+        foreach (['overview', 'metrics', 'storage', 'services', 'events', 'agent'] as $tab) {
             self::assertStringContainsString('?tab={{ tab }}', $template);
             self::assertStringContainsString("server18.tabs." . $tab, $template);
         }
         self::assertStringNotContainsString("server.tabs.thresholds", $template);
         self::assertStringContainsString('servers/partials/detail-overview.twig', $template);
         self::assertStringContainsString('servers/partials/detail-events.twig', $template);
+        self::assertStringContainsString('servers/partials/detail-storage.twig', $template);
     }
 
     public function testOverviewSeparatesAgentContactFromSampleTimeAndShowsTimingDiagnosis(): void

@@ -104,6 +104,7 @@ type Measurement struct {
 	Services        []ServiceState
 	ProcessSnapshot *ProcessSnapshot
 	ProbeResults    []ProbeResult
+	StorageHealth   *StorageHealth
 }
 
 // Envelope is the JSON payload accepted by POST /api/v1/metrics.
@@ -120,6 +121,7 @@ type Envelope struct {
 	Services          []ServiceState     `json:"services,omitempty"`
 	ProcessSnapshot   *ProcessSnapshot   `json:"process_snapshot,omitempty"`
 	ProbeResults      []ProbeResult      `json:"probe_results,omitempty"`
+	StorageHealth     *StorageHealth     `json:"storage_health,omitempty"`
 }
 
 // Metadata is the small stable identity subset used by queue migration.
@@ -162,8 +164,11 @@ func NewEnvelope(token, agentVersion, agentArtifact string, agentCapabilities []
 	if err := validateProbeResults(measurement.ProbeResults); err != nil {
 		return Envelope{}, err
 	}
+	if err := validateStorageHealth(measurement.StorageHealth); err != nil {
+		return Envelope{}, err
+	}
 	if len(measurement.Metrics) == 0 {
-		if len(measurement.ProbeResults) == 0 {
+		if len(measurement.ProbeResults) == 0 && measurement.StorageHealth == nil {
 			return Envelope{}, ErrInvalidMetrics
 		}
 	} else if err := validateMetrics(measurement.Metrics); err != nil {
@@ -189,6 +194,7 @@ func NewEnvelope(token, agentVersion, agentArtifact string, agentCapabilities []
 		Services:          measurement.Services,
 		ProcessSnapshot:   measurement.ProcessSnapshot,
 		ProbeResults:      append([]ProbeResult(nil), measurement.ProbeResults...),
+		StorageHealth:     measurement.StorageHealth,
 	}, nil
 }
 

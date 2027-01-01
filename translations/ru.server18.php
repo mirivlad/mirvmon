@@ -6,6 +6,7 @@ return [
     'server18.tabs.label' => 'Разделы сервера',
     'server18.tabs.overview' => 'Обзор',
     'server18.tabs.metrics' => 'Метрики',
+    'server18.tabs.storage' => 'Хранилище',
     'server18.tabs.services' => 'Сервисы',
     'server18.tabs.events' => 'События',
     'server18.tabs.agent' => 'Агент',

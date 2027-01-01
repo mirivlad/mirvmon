@@ -15,6 +15,8 @@ final class ManagementRoutes
             ['GET', '/servers/{id:[0-9]+}/latest-metrics', 'get_latest_metrics'],
             ['GET', '/servers/{id:[0-9]+}/services', 'get_services'],
             ['GET', '/servers/{id:[0-9]+}/processes', 'get_processes'],
+            ['GET', '/servers/{id:[0-9]+}/storage-health', 'get_storage_health'],
+            ['GET', '/servers/{id:[0-9]+}/storage-health/history', 'get_storage_health_history'],
             ['GET', '/servers/{id:[0-9]+}/agent/config', 'get_agent_config'],
             ['PATCH', '/servers/{id:[0-9]+}/agent/config', 'update_agent_config'],
             ['GET', '/servers/{id:[0-9]+}/agent/services', 'list_monitored_services'],

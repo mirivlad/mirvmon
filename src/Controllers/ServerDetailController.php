@@ -15,6 +15,7 @@ use App\Services\AgentUpdateService;
 use App\Services\ServerMetricViewBuilder;
 use App\Services\ServerStatusService;
 use App\Services\ServerTimingService;
+use App\Services\StorageHealthService;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use PDO;
@@ -33,7 +34,7 @@ final class ServerDetailController
         '30d' => '-30 days',
     ];
 
-    private const TABS = ['overview', 'metrics', 'services', 'events', 'agent'];
+    private const TABS = ['overview', 'metrics', 'storage', 'services', 'events', 'agent'];
 
     private readonly IncidentRepository $incidents;
     private readonly ServerMetricViewBuilder $metricView;
@@ -111,6 +112,21 @@ final class ServerDetailController
         ];
         $availabilityChart = ['known' => false, 'labels' => [], 'timestamps' => [], 'values' => []];
         $summaryCards = [];
+        $storageHealth = null;
+        $storageHistory = ['server_id' => $serverId, 'start' => $startDate->format(DATE_ATOM), 'end' => $endDate->format(DATE_ATOM), 'items' => []];
+
+        if (in_array($activeTab, ['overview', 'storage'], true)) {
+            $storageService = new StorageHealthService($this->pdo);
+            $storageHealth = $storageService->current($serverId);
+            if ($activeTab === 'storage') {
+                $storageHistory = $storageService->history(
+                    $serverId,
+                    $startDate,
+                    $endDate,
+                    25
+                );
+            }
+        }
 
         if (in_array($activeTab, ['overview', 'metrics'], true)) {
             $queryMetricNames = $displayMetrics === null ? [] : $this->expandDisplayMetrics($displayMetrics);
@@ -146,6 +162,26 @@ final class ServerDetailController
                         'downtime' => $availabilityChart['downtimeText'],
                         'outages' => $availabilityChart['outages'],
                     ]),
+                ];
+            }
+            if ($activeTab === 'overview' && $storageHealth !== null) {
+                $summaryCards[] = [
+                    'title' => $this->translator->trans('storage.title'),
+                    'value' => $this->translator->trans(
+                        'storage.status.' . (string) $storageHealth['status']
+                    ),
+                    'subtitle' => ($storageHealth['fresh'] ?? false) === true
+                        ? $this->translator->trans('storage.overview.subtitle', [
+                            'md' => $this->translator->trans(
+                                'storage.status.' . (string) $storageHealth['md_raid']['status']
+                            ),
+                            'smart' => $this->translator->trans(
+                                'storage.status.' . (string) $storageHealth['smart']['status']
+                            ),
+                        ])
+                        : $this->translator->trans(
+                            'storage.current.' . (string) ($storageHealth['reason'] ?? 'awaiting_data')
+                        ),
                 ];
             }
         }
@@ -184,6 +220,8 @@ final class ServerDetailController
             'summaryCards' => $summaryCards,
             'allServices' => $allServices,
             'monitorServices' => $monitorServices,
+            'storage_health' => $storageHealth,
+            'storage_history' => $storageHistory,
             'maintenance' => $this->maintenance->active($serverId),
             'latestUptime' => $latestUptime,
             'uptimeText' => $this->metricView->formatUptime($latestUptime['value'] ?? null),

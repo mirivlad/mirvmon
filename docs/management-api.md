@@ -1,6 +1,6 @@
 # Management API and MCP — v0.10.2
 
-MirvMon 0.10.0 provides 58 MCP tools and 59 REST operations with 26 independently selectable permissions. This guide describes the implemented monitoring-management surface; it is not a remote shell or an API for every administration screen.
+MirvMon 0.10.0 provides 60 MCP tools and 61 REST operations with 26 independently selectable permissions. This guide describes the implemented monitoring-management surface; it is not a remote shell or an API for every administration screen.
 
 ## Coverage inventory
 
@@ -192,6 +192,8 @@ Agent settings, monitored services, thresholds and agent updates are documented 
 | /latest-metrics | get_latest_metrics | diagnostics:read |
 | /services | get_services | diagnostics:read |
 | /processes | get_processes | diagnostics:read |
+| /storage-health | get_storage_health | diagnostics:read |
+| /storage-health/history?period=24h&limit=25 | get_storage_health_history | diagnostics:read |
 | /thresholds | list_metric_thresholds | diagnostics:read |
 | /agent/config | get_agent_config | agents:read |
 | /agent/status | get_agent_status | agents:read |
@@ -209,6 +211,26 @@ lines. Agent settings are a read-only projection; no credential hashes or
 installer secrets are returned. Server object restrictions apply to all
 diagnostics and agent reads.
 
+Storage health endpoints expose the latest bounded RAID/SMART snapshot and
+compact history (period 1h, 6h, 24h, 7d or 30d; limit 1–100). Statuses
+distinguish healthy (`ok`/`healthy`), `degraded`, `failed`, `partial`,
+`no_access`, `unsupported`, `not_present` and `unknown`; old agents without
+storage reporting are returned as `unsupported`/`agent_unsupported` and are
+never presented as healthy. Current responses include `fresh`, `stale`,
+`freshness`, `reason`, `stale_after_seconds` and separate `last_known` data:
+stale snapshots, offline/inactive servers, capability loss and incomplete
+SMART telemetry never appear as current healthy state, while history remains
+available. Stable device/array `id` values are hashed identifiers (raw serial
+numbers are not returned); alert identity survives renames and does not falsely
+recover a replaced or disappeared disk. NVMe controller identity is preferred
+over namespace-specific identifiers. Agent/capability changes require a new
+storage report (`capability_changed`); delayed same-epoch storage snapshots
+remain eligible independently of host-only reports, while conflicting or
+pre-transition identities stay history-only, and stale or incomplete subsystem
+data never clears active alerts. NVMe wear is reported without clamping values above
+100. History keeps at most 60 days of raw snapshots. Deployment and schema
+details are in [Мониторинг RAID и SMART](storage-health.md).
+
 ## Agent and threshold management
 
 | Method/path under /api/v1/management/servers/{id} | MCP tool | Scope |
@@ -222,9 +244,10 @@ diagnostics and agent reads.
 | POST /agent/update | update_agent | agents:update |
 | GET /agent/update | get_agent_update_status | agents:read |
 
-Agent configuration is a patch of interval_seconds (10–86400), enabled and
-monitor_services (up to 500 strings, each up to 255 bytes). Omitted fields
-are preserved. Network probe settings are deliberately excluded from this
+Agent configuration is a patch of interval_seconds (10–86400),
+storage_poll_interval_seconds (60–86400, for storage_health_v1 agents),
+enabled and monitor_services (up to 500 strings, each up to 255 bytes).
+Omitted fields are preserved. Network probe settings are deliberately excluded from this
 scope because probe assignments affect websites. Services can also be added
 and removed individually. These operations configure observation, not the
 running state of an OS service.

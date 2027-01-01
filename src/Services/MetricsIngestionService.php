@@ -9,6 +9,7 @@ use App\Domain\Metrics\MetricsEnvelope;
 use App\Domain\Metrics\ServiceStateClassifier;
 use App\Repositories\AgentUpdateRepository;
 use App\Repositories\NotificationOutboxRepository;
+use App\Repositories\StorageHealthRepository;
 use DateTimeImmutable;
 use JsonException;
 use PDO;
@@ -18,7 +19,10 @@ use Throwable;
 final class MetricsIngestionService
 {
     private readonly ServiceStateClassifier $serviceClassifier;
+    private readonly StorageHealthProcessor $storageHealth;
     private ?bool $serviceMetadataColumnsAvailable = null;
+    private ?bool $identityTrackingAvailable = null;
+    private ?bool $identityTransitionSampleAvailable = null;
 
     public function __construct(
         private readonly PDO $pdo,
@@ -28,8 +32,11 @@ final class MetricsIngestionService
         private readonly AgentVersionService $agentVersions,
         private readonly ?WebsiteProbeResultService $websiteProbes = null,
         ?ServiceStateClassifier $serviceClassifier = null,
+        ?StorageHealthProcessor $storageHealth = null,
     ) {
         $this->serviceClassifier = $serviceClassifier ?? new ServiceStateClassifier();
+        $this->storageHealth = $storageHealth
+            ?? new StorageHealthProcessor($this->pdo, $this->outbox);
     }
 
     public function ingest(MetricsEnvelope $envelope): MetricsIngestionResult
@@ -60,7 +67,8 @@ final class MetricsIngestionService
                 );
                 $this->updateServices($server, $envelope);
             }
-            $this->updateServerAndToken($server['id'], $envelope);
+            $storageEligible = $this->updateServerAndToken($server['id'], $envelope);
+            $this->storageHealth->process($server, $envelope, $storageEligible);
             $this->websiteProbes?->ingest($server['id'], $envelope);
             $this->outbox->flushMaintenanceDeferralsForServer($server['id']);
 
@@ -252,40 +260,134 @@ final class MetricsIngestionService
     private function updateServerAndToken(
         int $serverId,
         MetricsEnvelope $envelope
-    ): void {
+    ): bool {
         $timestamp = $this->timestamp($envelope->sampleTime);
-        $server = $this->pdo->prepare(
-            'UPDATE servers
-             SET last_metrics_at = CASE
-                    WHEN CAST(:has_metrics AS integer) = 1
-                    THEN GREATEST(COALESCE(last_metrics_at, :sample_time), :sample_time)
-                    ELSE last_metrics_at
-                 END,
-                 agent_version = COALESCE(:agent_version, agent_version),
-                 os_version = COALESCE(:os_version, os_version),
-                 agent_artifact = COALESCE(:agent_artifact, agent_artifact),
-                 agent_capabilities = CASE
-                    WHEN CAST(:has_agent_identity AS integer) = 1
-                    THEN CAST(:agent_capabilities AS jsonb)
-                    ELSE agent_capabilities
-                 END
-             WHERE id = :server_id'
-        );
-        $server->execute([
-            'server_id' => $serverId,
-            'sample_time' => $timestamp,
-            'has_metrics' => $envelope->metrics !== [] ? 1 : 0,
-            'agent_version' => $envelope->agentVersion,
-            'os_version' => $envelope->osVersion,
-            'agent_artifact' => $envelope->agentArtifact,
-            'has_agent_identity' => $envelope->agentArtifact !== null ? 1 : 0,
-            'agent_capabilities' => json_encode(
-                $envelope->agentCapabilities,
-                JSON_THROW_ON_ERROR
-            ),
-        ]);
+        $identityAccepted = true;
+        $storageEligible = true;
+        if ($this->identityTrackingAvailable()) {
+            $transitionSampleSelect = $this->identityTransitionSampleAvailable()
+                ? 'storage_identity_changed_sample_id'
+                : 'NULL::uuid AS storage_identity_changed_sample_id';
+            $existingStatement = $this->pdo->prepare(
+                'SELECT agent_identity_report_at, agent_identity_sample_id,
+                        agent_version, agent_artifact, agent_capabilities,
+                        storage_identity_changed_at, ' . $transitionSampleSelect . '
+                 FROM servers
+                 WHERE id = :server_id
+                 FOR UPDATE'
+            );
+            $existingStatement->execute(['server_id' => $serverId]);
+            $existing = $existingStatement->fetch();
+            if (is_array($existing) && ($existing['agent_identity_report_at'] ?? null) !== null) {
+                $existingTime = new DateTimeImmutable((string) $existing['agent_identity_report_at']);
+                if ($envelope->sampleTime < $existingTime) {
+                    $identityAccepted = false;
+                } elseif (
+                    $envelope->sampleTime == $existingTime
+                    && strcmp(
+                        $envelope->sampleId,
+                        (string) ($existing['agent_identity_sample_id'] ?? '')
+                    ) <= 0
+                ) {
+                    $identityAccepted = false;
+                }
+            }
+            if (!$identityAccepted && is_array($existing)) {
+                $storageEligible = $this->delayedStorageEligible($existing, $envelope);
+            }
+            $server = $this->pdo->prepare(
+                'UPDATE servers
+                 SET last_metrics_at = CASE
+                        WHEN CAST(:has_metrics AS integer) = 1
+                        THEN GREATEST(COALESCE(last_metrics_at, :sample_time), :sample_time)
+                        ELSE last_metrics_at
+                     END,
+                     agent_identity_report_at = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                        THEN CAST(:sample_time AS timestamptz)
+                        ELSE agent_identity_report_at
+                     END,
+                     agent_identity_sample_id = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                        THEN CAST(:sample_id AS uuid)
+                        ELSE agent_identity_sample_id
+                     END,
+                     agent_version = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                        THEN COALESCE(:agent_version, agent_version)
+                        ELSE agent_version
+                     END,
+                     os_version = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                        THEN COALESCE(:os_version, os_version)
+                        ELSE os_version
+                     END,
+                     agent_artifact = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                        THEN COALESCE(:agent_artifact, agent_artifact)
+                        ELSE agent_artifact
+                     END,
+                     agent_capabilities = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                         AND CAST(:has_agent_identity AS integer) = 1
+                        THEN CAST(:agent_capabilities AS jsonb)
+                        ELSE agent_capabilities
+                     END
+                 WHERE id = :server_id'
+            );
+            $server->execute([
+                'server_id' => $serverId,
+                'sample_time' => $timestamp,
+                'sample_id' => $envelope->sampleId,
+                'accept_identity' => $identityAccepted ? 'true' : 'false',
+                'has_metrics' => $envelope->metrics !== [] ? 1 : 0,
+                'agent_version' => $envelope->agentVersion,
+                'os_version' => $envelope->osVersion,
+                'agent_artifact' => $envelope->agentArtifact,
+                'has_agent_identity' => $envelope->agentArtifact !== null ? 1 : 0,
+                'agent_capabilities' => json_encode(
+                    $envelope->agentCapabilities,
+                    JSON_THROW_ON_ERROR
+                ),
+            ]);
+        } else {
+            $server = $this->pdo->prepare(
+                'UPDATE servers
+                 SET last_metrics_at = CASE
+                        WHEN CAST(:has_metrics AS integer) = 1
+                        THEN GREATEST(COALESCE(last_metrics_at, :sample_time), :sample_time)
+                        ELSE last_metrics_at
+                     END,
+                     agent_version = COALESCE(:agent_version, agent_version),
+                     os_version = COALESCE(:os_version, os_version),
+                     agent_artifact = COALESCE(:agent_artifact, agent_artifact),
+                     agent_capabilities = CASE
+                        WHEN CAST(:has_agent_identity AS integer) = 1
+                        THEN CAST(:agent_capabilities AS jsonb)
+                        ELSE agent_capabilities
+                     END
+                 WHERE id = :server_id'
+            );
+            $server->execute([
+                'server_id' => $serverId,
+                'sample_time' => $timestamp,
+                'has_metrics' => $envelope->metrics !== [] ? 1 : 0,
+                'agent_version' => $envelope->agentVersion,
+                'os_version' => $envelope->osVersion,
+                'agent_artifact' => $envelope->agentArtifact,
+                'has_agent_identity' => $envelope->agentArtifact !== null ? 1 : 0,
+                'agent_capabilities' => json_encode(
+                    $envelope->agentCapabilities,
+                    JSON_THROW_ON_ERROR
+                ),
+            ]);
+        }
 
-        if ($envelope->agentVersion !== null && $envelope->agentArtifact !== null) {
+        if (
+            $identityAccepted
+            && $envelope->agentVersion !== null
+            && $envelope->agentArtifact !== null
+        ) {
             $this->reconcileAgentUpdate(
                 $serverId,
                 $envelope->agentVersion,
@@ -299,6 +401,113 @@ final class MetricsIngestionService
              WHERE server_id = :server_id'
         );
         $token->execute(['server_id' => $serverId]);
+
+        return $storageEligible;
+    }
+
+    /**
+     * A delayed envelope may still carry a valid storage snapshot for the
+     * current identity epoch. It must not overwrite newer identity metadata,
+     * but storage eligibility is independent of the latest host-only report.
+     *
+     * @param array<string, mixed> $existing
+     */
+    private function delayedStorageEligible(array $existing, MetricsEnvelope $envelope): bool
+    {
+        if (
+            $envelope->agentVersion !== null
+            && $envelope->agentVersion !== ($existing['agent_version'] ?? null)
+        ) {
+            return false;
+        }
+        $serverArtifact = $existing['agent_artifact'] ?? null;
+        if ($envelope->agentArtifact !== null) {
+            if ($serverArtifact !== $envelope->agentArtifact) {
+                return false;
+            }
+        } elseif ($serverArtifact !== null) {
+            return false;
+        }
+        if (
+            $this->canonicalCapabilitySet($existing['agent_capabilities'] ?? '[]')
+            !== $this->canonicalCapabilitySet($envelope->agentCapabilities)
+        ) {
+            return false;
+        }
+
+        return $this->isAtOrAfterIdentityTransition($existing, $envelope);
+    }
+
+    /** @param array<string, mixed> $existing */
+    private function isAtOrAfterIdentityTransition(
+        array $existing,
+        MetricsEnvelope $envelope
+    ): bool {
+        $changedAt = $existing['storage_identity_changed_at'] ?? null;
+        if ($changedAt === null || $changedAt === '') {
+            return true;
+        }
+        $transitionTime = new DateTimeImmutable((string) $changedAt);
+        if ($envelope->sampleTime < $transitionTime) {
+            return false;
+        }
+        if ($envelope->sampleTime > $transitionTime) {
+            return true;
+        }
+        $changedSampleId = $existing['storage_identity_changed_sample_id'] ?? null;
+        if ($changedSampleId === null || $changedSampleId === '') {
+            return true;
+        }
+
+        return strcmp($envelope->sampleId, (string) $changedSampleId) >= 0;
+    }
+
+    /** @return list<string> */
+    private function canonicalCapabilitySet(mixed $capabilities): array
+    {
+        if (is_string($capabilities)) {
+            try {
+                $decoded = json_decode($capabilities, true, 512, JSON_THROW_ON_ERROR);
+            } catch (JsonException) {
+                return [];
+            }
+            $capabilities = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($capabilities)) {
+            return [];
+        }
+        $normalized = [];
+        foreach ($capabilities as $capability) {
+            if (is_string($capability) && $capability !== '') {
+                $normalized[] = $capability;
+            }
+        }
+        $normalized = array_values(array_unique($normalized));
+        sort($normalized, SORT_STRING);
+
+        return $normalized;
+    }
+
+    private function identityTrackingAvailable(): bool
+    {
+        if ($this->identityTrackingAvailable !== null) {
+            return $this->identityTrackingAvailable;
+        }
+        $this->identityTrackingAvailable = StorageHealthRepository::identityTrackingAvailable($this->pdo);
+
+        return $this->identityTrackingAvailable;
+    }
+
+    private function identityTransitionSampleAvailable(): bool
+    {
+        if ($this->identityTransitionSampleAvailable !== null) {
+            return $this->identityTransitionSampleAvailable;
+        }
+        $this->identityTransitionSampleAvailable = StorageHealthRepository::identityTransitionSampleAvailable(
+            $this->pdo
+        );
+
+        return $this->identityTransitionSampleAvailable;
     }
 
     private function reconcileAgentUpdate(

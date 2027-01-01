@@ -133,6 +133,33 @@ final class AlertControllerTest extends TestCase
         self::assertStringContainsString('name="endpoint_id"', $html);
     }
 
+    public function testStorageIncidentsRenderStorageKindAndSubject(): void
+    {
+        $serverId = (int) self::$pdo?->query(
+            "SELECT id FROM servers WHERE name = 'alert-server'"
+        )->fetchColumn();
+        self::$pdo?->prepare(
+            "INSERT INTO alerts (server_id, kind, subject, severity, details)
+             VALUES (:server_id, 'storage', 'array:abcdef0123456789abcdef0123456789', 'critical', CAST(:details AS jsonb))"
+        )->execute([
+            'server_id' => $serverId,
+            'details' => '{"target":"array","id":"abcdef0123456789abcdef0123456789","name":"md0","health":"failed"}',
+        ]);
+
+        $response = $this->controller->index(
+            (new ServerRequestFactory())->createServerRequest(
+                'GET',
+                '/alerts?kind=storage'
+            ),
+            (new ResponseFactory())->createResponse(),
+            []
+        );
+        $html = (string) $response->getBody();
+        self::assertSame(200, $response->getStatusCode());
+        self::assertStringContainsString('Проблема хранилища: RAID md0', $html);
+        self::assertStringContainsString('value="storage" selected', $html);
+    }
+
     public function testResolveUsesPostgresBoolean(): void
     {
         $response = $this->controller->markAsResolved(

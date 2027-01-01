@@ -271,4 +271,167 @@ final class DashboardReadModelTest extends TestCase
         self::assertStringContainsString('?tab=agent', $agentHtml);
         self::assertStringNotContainsString('CPU сейчас', $agentHtml);
     }
+
+    public function testStorageTabShowsReportedHealthHistoryAndUnsupportedOldAgent(): void
+    {
+        $health = [
+            'status' => 'degraded',
+            'md_raid' => [
+                'status' => 'degraded',
+                'reason' => '',
+                'arrays' => [[
+                    'name' => 'md0',
+                    'level' => 'raid1',
+                    'state' => 'active',
+                    'health' => 'degraded',
+                    'devices_total' => 2,
+                    'devices_active' => 1,
+                    'devices_failed' => 1,
+                    'devices_spare' => 0,
+                    'sync_action' => 'recovery',
+                    'sync_progress' => 42.5,
+                ]],
+            ],
+            'smart' => [
+                'status' => 'degraded',
+                'reason' => '',
+                'devices' => [[
+                    'device' => 'sda',
+                    'kind' => 'sata',
+                    'model' => 'Disk A',
+                    'status' => 'degraded',
+                    'reason' => 'smart_attributes_warning',
+                    'temperature_c' => 42,
+                    'smart_status_passed' => true,
+                    'reallocated_sectors' => 12,
+                    'pending_sectors' => 2,
+                    'uncorrectable_sectors' => 0,
+                    'nvme_media_errors' => null,
+                    'nvme_critical_warning' => null,
+                    'nvme_percentage_used' => null,
+                ]],
+            ],
+        ];
+        $json = json_encode($health, JSON_THROW_ON_ERROR);
+        self::$pdo?->prepare(
+            "UPDATE servers SET agent_capabilities = '[\"storage_health_v1\"]'::jsonb WHERE id = :id"
+        )->execute(['id' => $this->serverId]);
+        self::$pdo?->prepare(
+            "INSERT INTO storage_health_current (server_id, sample_time, sample_id, health, agent_epoch)
+             VALUES (
+                :server_id, CURRENT_TIMESTAMP, '10000000-0000-4000-8000-000000000099', CAST(:health AS jsonb),
+                (SELECT storage_identity_epoch FROM servers WHERE id = :epoch_server)
+             )"
+        )->execute(['server_id' => $this->serverId, 'epoch_server' => $this->serverId, 'health' => $json]);
+        self::$pdo?->prepare(
+            "INSERT INTO storage_health_samples (server_id, sample_time, sample_id, health)
+             VALUES (:server_id, CURRENT_TIMESTAMP, '10000000-0000-4000-8000-000000000099', CAST(:health AS jsonb))"
+        )->execute(['server_id' => $this->serverId, 'health' => $json]);
+
+        $twig = Twig::create(dirname(__DIR__, 3) . '/templates');
+        $twig->getEnvironment()->addGlobal('session', $_SESSION);
+        $controller = new ServerDetailController(
+            self::$pdo,
+            $twig,
+            new ServerRepository(self::$pdo),
+            new MetricRepository(self::$pdo),
+            new MaintenanceWindowRepository(self::$pdo),
+            null,
+            new ServerStatusService(new ServerPlatformService())
+        );
+        $factory = new ServerRequestFactory();
+        $responseFactory = new ResponseFactory();
+
+        $storage = $controller->show(
+            $factory->createServerRequest(
+                'GET',
+                'http://localhost/servers/' . $this->serverId . '?tab=storage&period=24h'
+            ),
+            $responseFactory->createResponse(),
+            ['id' => (string) $this->serverId]
+        );
+        $html = (string) $storage->getBody();
+        self::assertSame(200, $storage->getStatusCode());
+        self::assertStringContainsString('Хранилище', $html);
+        self::assertStringContainsString('md0', $html);
+        self::assertStringContainsString('Деградация', $html);
+        self::assertStringContainsString('42.5%', $html);
+        self::assertStringContainsString('Disk A', $html);
+        self::assertStringContainsString('Переназначено', $html);
+        self::assertStringContainsString('обнаружены проблемные SMART-атрибуты', $html);
+
+        $overview = $controller->show(
+            $factory->createServerRequest(
+                'GET',
+                'http://localhost/servers/' . $this->serverId . '?period=24h'
+            ),
+            $responseFactory->createResponse(),
+            ['id' => (string) $this->serverId]
+        );
+        self::assertStringContainsString('Хранилище', (string) $overview->getBody());
+
+        self::$pdo?->prepare(
+            'UPDATE storage_health_current
+             SET sample_time = CURRENT_TIMESTAMP - INTERVAL \'1 hour\'
+             WHERE server_id = :id'
+        )->execute(['id' => $this->serverId]);
+        $stale = $controller->show(
+            $factory->createServerRequest(
+                'GET',
+                'http://localhost/servers/' . $this->serverId . '?tab=storage&period=24h'
+            ),
+            $responseFactory->createResponse(),
+            ['id' => (string) $this->serverId]
+        );
+        $staleHtml = (string) $stale->getBody();
+        self::assertSame(200, $stale->getStatusCode());
+        self::assertStringContainsString('Данные хранилища устарели', $staleHtml);
+        self::assertStringContainsString('Последнее известное состояние', $staleHtml);
+        self::assertStringNotContainsString('SMART накопителей', $staleHtml);
+        $staleOverview = $controller->show(
+            $factory->createServerRequest(
+                'GET',
+                'http://localhost/servers/' . $this->serverId . '?period=24h'
+            ),
+            $responseFactory->createResponse(),
+            ['id' => (string) $this->serverId]
+        );
+        self::assertStringContainsString('Данные хранилища устарели', (string) $staleOverview->getBody());
+
+        self::$pdo?->prepare(
+            "INSERT INTO alerts (server_id, kind, subject, severity, details)
+             VALUES (:server_id, 'storage', 'array:md0', 'critical', CAST(:details AS jsonb))"
+        )->execute([
+            'server_id' => $this->serverId,
+            'details' => '{"target":"array","name":"md0","health":"failed"}',
+        ]);
+        $events = $controller->show(
+            $factory->createServerRequest(
+                'GET',
+                'http://localhost/servers/' . $this->serverId . '?tab=events'
+            ),
+            $responseFactory->createResponse(),
+            ['id' => (string) $this->serverId]
+        );
+        $eventsHtml = (string) $events->getBody();
+        self::assertSame(200, $events->getStatusCode());
+        self::assertStringContainsString('Проблема хранилища: RAID md0', $eventsHtml);
+
+        $oldServer = (int) self::$pdo?->query(
+            "INSERT INTO servers (name, agent_capabilities)
+             VALUES ('old-storage-agent', '[]'::jsonb) RETURNING id"
+        )->fetchColumn();
+        $unsupported = $controller->show(
+            $factory->createServerRequest(
+                'GET',
+                'http://localhost/servers/' . $oldServer . '?tab=storage'
+            ),
+            $responseFactory->createResponse(),
+            ['id' => (string) $oldServer]
+        );
+        $unsupportedHtml = (string) $unsupported->getBody();
+        self::assertSame(200, $unsupported->getStatusCode());
+        self::assertStringContainsString('Агент не сообщает состояние хранилища', $unsupportedHtml);
+        self::assertStringContainsString('Нет поддержки', $unsupportedHtml);
+    }
 }

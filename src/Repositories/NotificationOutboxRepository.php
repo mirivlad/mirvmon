@@ -529,6 +529,7 @@ final class NotificationOutboxRepository
                   AND COALESCE(
                         payload->>'metric',
                         payload->>'service',
+                        payload->>'subject',
                         payload->>'endpoint_id',
                         payload->>'kind',
                         ''
@@ -541,7 +542,8 @@ final class NotificationOutboxRepository
             'source_id' => $sourceId,
             'event_type' => $eventType,
             'subject' => (string) (
-                $payload['metric'] ?? $payload['service'] ?? $payload['endpoint_id'] ?? $payload['kind'] ?? ''
+                $payload['metric'] ?? $payload['service'] ?? $payload['subject']
+                    ?? $payload['endpoint_id'] ?? $payload['kind'] ?? ''
             ),
             'cooldown' => $cooldownSeconds,
         ]);

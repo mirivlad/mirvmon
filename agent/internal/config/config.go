@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	defaultInterval   = 60
-	defaultQueueLimit = 1000
+	defaultInterval        = 60
+	defaultQueueLimit      = 1000
+	defaultStorageInterval = 300
 )
 
 // Raw keeps unrecognised configuration values byte-for-byte between updates.
@@ -50,6 +51,8 @@ type Config struct {
 	MonitorServices           []string
 	QueueLimit                int
 	ServiceActivationMetadata bool
+	StorageHealthEnabled      bool
+	StoragePollInterval       int
 	ProbeRevision             string
 	ProbeJobs                 []ProbeJob
 }
@@ -62,6 +65,8 @@ type Remote struct {
 	MonitorServices     []string        `json:"monitor_services"`
 	ServiceActivationV1 bool            `json:"service_activation_v1"`
 	UpdateCommand       *update.Command `json:"update_command,omitempty"`
+	StorageHealthV1     bool            `json:"storage_health_v1"`
+	StoragePollInterval *int            `json:"storage_poll_interval_seconds,omitempty"`
 	ProbeRevision       string          `json:"probe_revision,omitempty"`
 	ProbeJobs           []ProbeJob      `json:"probe_jobs"`
 }
@@ -83,10 +88,11 @@ func Load(path string) (Config, Raw, error) {
 	}
 
 	configuration := Config{
-		IntervalSeconds: defaultInterval,
-		VerifyTLS:       true,
-		Enabled:         true,
-		QueueLimit:      defaultQueueLimit,
+		IntervalSeconds:     defaultInterval,
+		VerifyTLS:           true,
+		Enabled:             true,
+		QueueLimit:          defaultQueueLimit,
+		StoragePollInterval: defaultStorageInterval,
 	}
 	if configuration.APIURL, err = requiredString(raw, "api_url"); err != nil {
 		return Config{}, nil, err
@@ -117,6 +123,9 @@ func Load(path string) (Config, Raw, error) {
 		return Config{}, nil, err
 	}
 	if configuration.MonitorServices, err = optionalStrings(raw, "monitor_services"); err != nil {
+		return Config{}, nil, err
+	}
+	if configuration.StoragePollInterval, err = optionalInt(raw, "storage_poll_interval_seconds", defaultStorageInterval); err != nil {
 		return Config{}, nil, err
 	}
 	if err := configuration.Validate(); err != nil {
@@ -159,6 +168,9 @@ func (configuration Config) Validate() error {
 	}
 	if configuration.QueueLimit < 1 || configuration.QueueLimit > 10000 {
 		return errors.New("invalid queue limit")
+	}
+	if configuration.StoragePollInterval != 0 && (configuration.StoragePollInterval < 60 || configuration.StoragePollInterval > 86400) {
+		return errors.New("invalid storage poll interval")
 	}
 	if len(configuration.MonitorServices) > 500 {
 		return errors.New("too many monitored services")
@@ -225,6 +237,16 @@ func ApplyRemote(configuration Config, remote Remote) (Config, bool) {
 		updated.MonitorServices = append([]string(nil), remote.MonitorServices...)
 	}
 	updated.ServiceActivationMetadata = remote.ServiceActivationV1
+	updated.StorageHealthEnabled = remote.StorageHealthV1
+	if remote.StoragePollInterval != nil {
+		if *remote.StoragePollInterval < 60 || *remote.StoragePollInterval > 86400 {
+			return configuration, false
+		}
+		updated.StoragePollInterval = *remote.StoragePollInterval
+	}
+	if updated.StorageHealthEnabled && (updated.StoragePollInterval < 60 || updated.StoragePollInterval > 86400) {
+		updated.StoragePollInterval = defaultStorageInterval
+	}
 	if remote.ProbeJobs != nil {
 		updated.ProbeJobs = append([]ProbeJob(nil), remote.ProbeJobs...)
 		updated.ProbeRevision = remote.ProbeRevision
@@ -233,6 +255,14 @@ func ApplyRemote(configuration Config, remote Remote) (Config, bool) {
 		return configuration, false
 	}
 	return updated, true
+}
+
+// StorageIntervalSeconds returns the effective bounded storage polling period.
+func (configuration Config) StorageIntervalSeconds() int {
+	if configuration.StoragePollInterval >= 60 && configuration.StoragePollInterval <= 86400 {
+		return configuration.StoragePollInterval
+	}
+	return defaultStorageInterval
 }
 
 // WriteAtomic writes all recognised values alongside unknown raw JSON values
@@ -250,16 +280,17 @@ func WriteAtomic(path string, configuration Config, raw Raw) error {
 		monitorServices = []string{}
 	}
 	for key, value := range map[string]any{
-		"api_url":                  configuration.APIURL,
-		"config_url":               configuration.ConfigURL,
-		"token":                    configuration.Token,
-		"queue_path":               configuration.QueuePath,
-		"interval_seconds":         configuration.IntervalSeconds,
-		"verify_tls":               configuration.VerifyTLS,
-		"collect_process_commands": configuration.CollectProcessCommands,
-		"enabled":                  configuration.Enabled,
-		"monitor_services":         monitorServices,
-		"queue_limit":              configuration.QueueLimit,
+		"api_url":                       configuration.APIURL,
+		"config_url":                    configuration.ConfigURL,
+		"token":                         configuration.Token,
+		"queue_path":                    configuration.QueuePath,
+		"interval_seconds":              configuration.IntervalSeconds,
+		"verify_tls":                    configuration.VerifyTLS,
+		"collect_process_commands":      configuration.CollectProcessCommands,
+		"enabled":                       configuration.Enabled,
+		"monitor_services":              monitorServices,
+		"queue_limit":                   configuration.QueueLimit,
+		"storage_poll_interval_seconds": configuration.StorageIntervalSeconds(),
 	} {
 		encoded, err := json.Marshal(value)
 		if err != nil {

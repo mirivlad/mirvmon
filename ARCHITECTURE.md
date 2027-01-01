@@ -75,13 +75,16 @@ PostgreSQL 17 + TimescaleDB 2.28:
   `service_status`, `alerts`, `observations`, `notification_settings`, `app_settings`;
 - idempotency: `ingested_samples`;
 - current read model: `current_metric_values`;
-- hypertables: `metric_samples`, `process_snapshots`, `website_probe_samples`;
+- hypertables: `metric_samples`, `process_snapshots`, `website_probe_samples`,
+  `storage_health_samples`;
 - delivery: `notification_outbox`;
 - security/audit support: `login_attempts`, `schema_migrations`.
 
 Числовые метрики находятся в `metric_samples` как `DOUBLE PRECISION`.
 Процессы находятся в `process_snapshots` как `JSONB`, поэтому они не загрязняют
-числовые агрегаты.
+числовые агрегаты. Состояние RAID/SMART хранится отдельно в
+`storage_health_samples` (history hypertable) и `storage_health_current`
+(последний снимок), не смешиваясь с числовыми метриками.
 
 `current_metric_values` содержит ровно одну последнюю точку на пару
 server/metric. Ingestion обновляет её только более новым `(sample_time,

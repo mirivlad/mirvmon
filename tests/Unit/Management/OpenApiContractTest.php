@@ -22,7 +22,7 @@ final class OpenApiContractTest extends TestCase
                 $operations[]=$operation['x-mcp-tool'];
             }
         }
-        self::assertCount(59,$operations);
+        self::assertCount(61,$operations);
         self::assertEqualsCanonicalizing(array_merge(['list_servers','get_server'],array_keys(InventoryOperations::definitions())),array_values(array_unique($operations)));
         $generated=shell_exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg($root.'/bin/management-openapi'));
         self::assertSame(file_get_contents($root.'/docs/management-openapi.json'),$generated);

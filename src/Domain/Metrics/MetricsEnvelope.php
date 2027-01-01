@@ -27,6 +27,7 @@ final readonly class MetricsEnvelope
      *   website_id:int,endpoint_id:int,observed_at:string,available:bool,
      *   status_code:?int,total_ms:float,error_kind:string,safe_message:string
      * }> $probeResults
+     * @param array<string, mixed>|null $storageHealth
      */
     public function __construct(
         public int $version,
@@ -40,7 +41,8 @@ final readonly class MetricsEnvelope
         public ?string $osVersion = null,
         public ?string $agentArtifact = null,
         public array $agentCapabilities = [],
-        public array $probeResults = []
+        public array $probeResults = [],
+        public ?array $storageHealth = null
     ) {
     }
 }

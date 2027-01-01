@@ -49,6 +49,12 @@ type HostCollector interface {
 	Collect(context.Context, bool) (protocol.Measurement, error)
 }
 
+// StorageHealthCollector is an optional collector boundary so ordinary host
+// measurements do not execute smartctl or scan sysfs on every cycle.
+type StorageHealthCollector interface {
+	CollectStorageHealth(context.Context) *protocol.StorageHealth
+}
+
 type ProbeExecutor interface {
 	Execute(context.Context, []config.ProbeJob) []protocol.ProbeResult
 }
@@ -70,25 +76,26 @@ type Dependencies struct {
 
 // Runner owns one native agent instance.
 type Runner struct {
-	queue              Queue
-	api                API
-	collector          HostCollector
-	probes             ProbeExecutor
-	config             config.Config
-	version            string
-	commit             string
-	artifact           string
-	now                func() time.Time
-	sampleID           func() (string, error)
-	updater            UpdateManager
-	health             health.Store
-	status             health.Status
-	startedAt          time.Time
-	lastConfigPull     time.Time
-	lastHostCollection time.Time
-	lastProbeRuns      map[string]time.Time
-	osVersion          string
-	authPaused         bool
+	queue                 Queue
+	api                   API
+	collector             HostCollector
+	probes                ProbeExecutor
+	config                config.Config
+	version               string
+	commit                string
+	artifact              string
+	now                   func() time.Time
+	sampleID              func() (string, error)
+	updater               UpdateManager
+	health                health.Store
+	status                health.Status
+	startedAt             time.Time
+	lastConfigPull        time.Time
+	lastHostCollection    time.Time
+	lastStorageCollection time.Time
+	lastProbeRuns         map[string]time.Time
+	osVersion             string
+	authPaused            bool
 }
 
 // New validates all dependencies and starts with a fresh health state.
@@ -195,8 +202,11 @@ func (runner *Runner) collectAndFlush(context context.Context) error {
 	now := runner.now().UTC()
 	hostDue := runner.lastHostCollection.IsZero() ||
 		now.Sub(runner.lastHostCollection) >= time.Duration(runner.config.IntervalSeconds)*time.Second
+	storageDue := runner.config.StorageHealthEnabled &&
+		(runner.lastStorageCollection.IsZero() ||
+			now.Sub(runner.lastStorageCollection) >= time.Duration(runner.config.StorageIntervalSeconds())*time.Second)
 	dueJobs := runner.dueProbeJobs(now)
-	if !hostDue && len(dueJobs) == 0 {
+	if !hostDue && len(dueJobs) == 0 && !storageDue {
 		return nil
 	}
 
@@ -216,10 +226,15 @@ func (runner *Runner) collectAndFlush(context context.Context) error {
 		measurement = collected
 		runner.osVersion = collected.OSVersion
 	}
+	if storageDue {
+		if storageCollector, ok := runner.collector.(StorageHealthCollector); ok {
+			measurement.StorageHealth = storageCollector.CollectStorageHealth(context)
+		}
+	}
 	if runner.probes != nil && len(dueJobs) > 0 {
 		measurement.ProbeResults = runner.probes.Execute(context, dueJobs)
 	}
-	if !hostDue && len(measurement.ProbeResults) == 0 {
+	if !hostDue && len(measurement.ProbeResults) == 0 && measurement.StorageHealth == nil {
 		return nil
 	}
 
@@ -227,7 +242,7 @@ func (runner *Runner) collectAndFlush(context context.Context) error {
 	if err != nil {
 		return err
 	}
-	capabilities := []string{"self_update_v1", "service_activation_v1"}
+	capabilities := []string{"self_update_v1", "service_activation_v1", "storage_health_v1"}
 	if runner.probes != nil {
 		capabilities = append(capabilities, "website_probe_v1")
 	}
@@ -252,6 +267,9 @@ func (runner *Runner) collectAndFlush(context context.Context) error {
 	}
 	if hostDue {
 		runner.lastHostCollection = now
+	}
+	if storageDue {
+		runner.lastStorageCollection = now
 	}
 	for _, job := range dueJobs {
 		runner.lastProbeRuns[job.ID] = now
@@ -280,6 +298,9 @@ func (runner *Runner) loopDelay() time.Duration {
 		if job.IntervalSeconds < seconds {
 			seconds = job.IntervalSeconds
 		}
+	}
+	if runner.config.StorageHealthEnabled && runner.config.StorageIntervalSeconds() < seconds {
+		seconds = runner.config.StorageIntervalSeconds()
 	}
 	if seconds < 1 {
 		seconds = 1

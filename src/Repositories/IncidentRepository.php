@@ -47,7 +47,16 @@ final class IncidentRepository
                     NULL::varchar AS endpoint_name,
                     monitoring_groups.id AS group_id,
                     monitoring_groups.name AS group_name,
-                    COALESCE(metric_names.name, alerts.subject, alerts.kind) AS subject_name,
+                    COALESCE(
+                        metric_names.name,
+                        CASE WHEN alerts.kind = 'storage' THEN
+                            CASE WHEN alerts.details->>'target' = 'array'
+                                THEN 'RAID ' || COALESCE(alerts.details->>'name', alerts.subject)
+                                ELSE COALESCE(alerts.details->>'name', alerts.subject)
+                            END
+                        ELSE alerts.subject END,
+                        alerts.kind
+                    ) AS subject_name,
                     metric_names.unit
                 FROM alerts
                 INNER JOIN servers ON servers.id = alerts.server_id
@@ -200,7 +209,16 @@ final class IncidentRepository
                     NULL::varchar AS endpoint_name,
                     monitoring_groups.id AS group_id,
                     monitoring_groups.name AS group_name,
-                    COALESCE(metric_names.name, alerts.subject, alerts.kind) AS subject_name,
+                    COALESCE(
+                        metric_names.name,
+                        CASE WHEN alerts.kind = 'storage' THEN
+                            CASE WHEN alerts.details->>'target' = 'array'
+                                THEN 'RAID ' || COALESCE(alerts.details->>'name', alerts.subject)
+                                ELSE COALESCE(alerts.details->>'name', alerts.subject)
+                            END
+                        ELSE alerts.subject END,
+                        alerts.kind
+                    ) AS subject_name,
                     metric_names.unit
                 FROM alerts
                 INNER JOIN servers ON servers.id = alerts.server_id
@@ -332,7 +350,16 @@ final class IncidentRepository
                     alerts.kind,
                     alerts.severity,
                     alerts.created_at,
-                    COALESCE(metric_names.name, alerts.subject, alerts.kind) AS subject_name,
+                    COALESCE(
+                        metric_names.name,
+                        CASE WHEN alerts.kind = 'storage' THEN
+                            CASE WHEN alerts.details->>'target' = 'array'
+                                THEN 'RAID ' || COALESCE(alerts.details->>'name', alerts.subject)
+                                ELSE COALESCE(alerts.details->>'name', alerts.subject)
+                            END
+                        ELSE alerts.subject END,
+                        alerts.kind
+                    ) AS subject_name,
                     servers.name AS server_name,
                     NULL::varchar AS source_name,
                     NULL::varchar AS endpoint_name,

@@ -298,7 +298,7 @@ final class ManagementApiTest extends TestCase
             array_push($toolNames,...array_column($tools['result']['tools'],'name'));
             $cursor = $tools['result']['nextCursor'] ?? null;
         } while ($cursor !== null && count($toolNames) <= 100);
-        self::assertCount(58,array_unique($toolNames));
+        self::assertCount(60,array_unique($toolNames));
         self::assertContains('create_server',$toolNames);
         self::assertContains('send_notification',$toolNames);
         $replay = $decode($rpc('tools/call',['name'=>'create_server','arguments'=>$payload]));
@@ -654,6 +654,154 @@ final class ManagementApiTest extends TestCase
             }
             rmdir($artifactDir);
         }
+    }
+
+    public function testStorageHealthRestAndMcpReadEndpointsAndConfigInterval(): void
+    {
+        $owner=(int)self::$pdo->query("INSERT INTO users(username,password_hash,role) VALUES('storage-admin','not-used','admin') RETURNING id")->fetchColumn();
+        $serverId=(int)self::$pdo->query("INSERT INTO servers(name,agent_capabilities) VALUES('storage-api-server','[\"storage_health_v1\"]'::jsonb) RETURNING id")->fetchColumn();
+        $otherId=(int)self::$pdo->query("INSERT INTO servers(name) VALUES('storage-api-other') RETURNING id")->fetchColumn();
+        self::$pdo->exec("INSERT INTO agent_configs(server_id) VALUES({$serverId})");
+        self::$pdo->prepare(
+            "INSERT INTO agent_tokens(server_id,token_hash,last_used_at)
+             VALUES (:id,:hash,CURRENT_TIMESTAMP)"
+        )->execute(['id'=>$serverId,'hash'=>hash('sha256',str_repeat('t',64))]);
+        $health = [
+            'status'=>'degraded',
+            'md_raid'=>['status'=>'degraded','reason'=>'','arrays'=>[[
+                'name'=>'md0','level'=>'raid1','state'=>'active','health'=>'degraded',
+                'devices_total'=>2,'devices_active'=>1,'devices_failed'=>1,'devices_spare'=>0,
+                'sync_action'=>'recovery','sync_progress'=>42.5,
+            ]]],
+            'smart'=>['status'=>'ok','reason'=>'','devices'=>[[
+                'device'=>'sda','kind'=>'sata','model'=>'Disk A','status'=>'healthy','reason'=>'',
+                'temperature_c'=>38,'smart_status_passed'=>true,'reallocated_sectors'=>0,
+                'pending_sectors'=>0,'uncorrectable_sectors'=>0,'nvme_media_errors'=>null,
+                'nvme_critical_warning'=>null,'nvme_percentage_used'=>null,
+            ]]],
+        ];
+        $json = json_encode($health, JSON_THROW_ON_ERROR);
+        self::$pdo->prepare(
+            "INSERT INTO storage_health_current(server_id,sample_time,sample_id,health)
+             VALUES (:id,CURRENT_TIMESTAMP,'70000000-0000-4000-8000-000000000001',CAST(:health AS jsonb))"
+        )->execute(['id'=>$serverId,'health'=>$json]);
+        self::$pdo->prepare(
+            "INSERT INTO storage_health_samples(server_id,sample_time,sample_id,health)
+             VALUES (:id,CURRENT_TIMESTAMP,'70000000-0000-4000-8000-000000000001',CAST(:health AS jsonb))"
+        )->execute(['id'=>$serverId,'health'=>$json]);
+
+        $store=new ManagementTokenStore(self::$pdo,new \App\Security\SecretCipher(str_repeat('k',32)));
+        $token=$store->issue(
+            $owner,
+            'storage-reader',
+            ['servers:read','diagnostics:read','agents:read','agents:configure'],
+            [$serverId],
+            new DateTimeImmutable('+1 day')
+        )['token'];
+        $container=Bootstrap::createContainer([
+            'app_env'=>'test','app_debug'=>false,'public_base_url'=>'https://monitor.example.test',
+            'app_key'=>base64_encode(str_repeat('k',32)),'setup_token'=>str_repeat('s',32),
+            'timezone'=>'UTC','trusted_proxies'=>[],'session_name'=>'mirvmon_management_test',
+            'session_secure'=>false,'max_request_bytes'=>4096,
+            'templates_path'=>dirname(__DIR__,3).'/templates','twig_cache'=>false,
+        ],self::$pdo);
+        $app=AppFactory::create($container);
+        $factory=new ServerRequestFactory();
+        $decode=static fn ($response) => json_decode((string)$response->getBody(),true,512,JSON_THROW_ON_ERROR);
+        $send=function(string $method,string $path,array $body=[]) use($app,$factory,$token) {
+            $r=$factory->createServerRequest($method,'https://monitor.example.test/api/v1/management'.$path)
+                ->withHeader('Authorization','Bearer '.$token)->withHeader('Content-Type','application/json');
+            if ($method !== 'GET') {
+                $r->getBody()->write(json_encode($body,JSON_THROW_ON_ERROR));
+            }
+            return $app->handle($r);
+        };
+        $rpc=function(string $method,array $params=[]) use($app,$factory,$token) {
+            $r=$factory->createServerRequest('POST','https://monitor.example.test/mcp')
+                ->withHeader('Authorization','Bearer '.$token)->withHeader('Content-Type','application/json')
+                ->withHeader('Accept','application/json, text/event-stream')->withHeader('MCP-Protocol-Version','2025-11-25');
+            $r->getBody()->write(json_encode(['jsonrpc'=>'2.0','id'=>1,'method'=>$method,'params'=>(object)$params],JSON_THROW_ON_ERROR));
+            return $app->handle($r);
+        };
+
+        $current=$send('GET','/servers/'.$serverId.'/storage-health');
+        self::assertSame(200,$current->getStatusCode(),(string)$current->getBody());
+        $currentData=$decode($current);
+        self::assertTrue($currentData['reported']);
+        self::assertTrue($currentData['fresh']);
+        self::assertSame('fresh',$currentData['freshness']);
+        self::assertSame('degraded',$currentData['status']);
+        self::assertSame('md0',$currentData['md_raid']['arrays'][0]['name']);
+        self::assertSame(42.5,(float)$currentData['md_raid']['arrays'][0]['sync_progress']);
+        self::assertSame(404,$send('GET','/servers/'.$otherId.'/storage-health')->getStatusCode());
+
+        $history=$send('GET','/servers/'.$serverId.'/storage-health/history?period=24h&limit=10');
+        self::assertSame(200,$history->getStatusCode(),(string)$history->getBody());
+        $historyData=$decode($history);
+        self::assertSame('24h',$historyData['period']);
+        self::assertCount(1,$historyData['items']);
+        self::assertSame(['md0 (degraded)'],$historyData['items'][0]['md_raid']['degraded']);
+        self::assertSame(400,$send('GET','/servers/'.$serverId.'/storage-health/history?period=1y')->getStatusCode());
+
+        $tools=$decode($rpc('tools/list'));
+        $toolNames=array_column($tools['result']['tools'],'name');
+        self::assertContains('get_storage_health',$toolNames);
+        self::assertContains('get_storage_health_history',$toolNames);
+        $mcpCurrent=$decode($rpc('tools/call',['name'=>'get_storage_health','arguments'=>['id'=>$serverId]]));
+        self::assertFalse($mcpCurrent['result']['isError'],json_encode($mcpCurrent));
+        self::assertTrue($mcpCurrent['result']['structuredContent']['fresh']);
+        self::assertSame('degraded',$mcpCurrent['result']['structuredContent']['status']);
+        $mcpHistory=$decode($rpc('tools/call',['name'=>'get_storage_health_history','arguments'=>['id'=>$serverId,'period'=>'1h']]));
+        self::assertFalse($mcpHistory['result']['isError'],json_encode($mcpHistory));
+        self::assertIsArray($mcpHistory['result']['structuredContent']['items']);
+
+        self::$pdo->exec(
+            "UPDATE storage_health_current
+             SET sample_time = CURRENT_TIMESTAMP - INTERVAL '1 hour'
+             WHERE server_id = $serverId"
+        );
+        $staleData=$decode($send('GET','/servers/'.$serverId.'/storage-health'));
+        self::assertTrue($staleData['reported']);
+        self::assertFalse($staleData['fresh']);
+        self::assertTrue($staleData['stale']);
+        self::assertSame('stale',$staleData['freshness']);
+        self::assertSame('stale_data',$staleData['reason']);
+        self::assertSame('unknown',$staleData['status']);
+        self::assertSame([],$staleData['md_raid']['arrays']);
+        self::assertSame('degraded',$staleData['last_known']['status']);
+        self::assertSame('md0',$staleData['last_known']['md_raid']['arrays'][0]['name']);
+        $staleMcp=$decode($rpc('tools/call',['name'=>'get_storage_health','arguments'=>['id'=>$serverId]]));
+        self::assertFalse($staleMcp['result']['structuredContent']['fresh']);
+        self::assertSame('unknown',$staleMcp['result']['structuredContent']['status']);
+        $historyAfterStale=$decode($send('GET','/servers/'.$serverId.'/storage-health/history?period=24h&limit=10'));
+        self::assertCount(1,$historyAfterStale['items']);
+        self::$pdo->exec(
+            "UPDATE servers SET agent_capabilities = '[]'::jsonb WHERE id = $serverId"
+        );
+        $unsupported=$decode($send('GET','/servers/'.$serverId.'/storage-health'));
+        self::assertFalse($unsupported['fresh']);
+        self::assertSame('unsupported',$unsupported['freshness']);
+        self::assertSame('unsupported',$unsupported['status']);
+        self::assertSame('degraded',$unsupported['last_known']['status']);
+        self::$pdo->exec(
+            "UPDATE servers SET agent_capabilities = jsonb_build_array('storage_health_v1') WHERE id = $serverId"
+        );
+
+        $updated=$send('PATCH','/servers/'.$serverId.'/agent/config',[
+            'storage_poll_interval_seconds'=>600,
+            'request_key'=>'set-storage-interval',
+        ]);
+        self::assertSame(200,$updated->getStatusCode(),(string)$updated->getBody());
+        self::assertSame(600,$decode($updated)['storage_poll_interval_seconds']);
+        self::assertSame(600,(int)self::$pdo->query(
+            'SELECT storage_poll_interval_seconds FROM agent_configs WHERE server_id='.$serverId
+        )->fetchColumn());
+        self::assertSame(400,$send('PATCH','/servers/'.$serverId.'/agent/config',[
+            'storage_poll_interval_seconds'=>30,
+            'request_key'=>'set-storage-interval-bad',
+        ])->getStatusCode());
+        $mcpConfig=$decode($rpc('tools/call',['name'=>'get_agent_config','arguments'=>['id'=>$serverId]]));
+        self::assertSame(600,$mcpConfig['result']['structuredContent']['storage_poll_interval_seconds']);
     }
 
 }

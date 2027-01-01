@@ -41,7 +41,14 @@ final class AgentOperations
                     throw new OperationException(400,'No changes supplied.');
                 }
                 $config = array_replace($settings->get($id),$input);
-                $settings->save($id,$config['interval_seconds'],$config['monitor_services'],$config['enabled']);
+                $settings->save(
+                    $id,
+                    $config['interval_seconds'],
+                    $config['monitor_services'],
+                    $config['enabled'],
+                    null,
+                    $config['storage_poll_interval_seconds'] ?? null
+                );
                 return ['id'=>$id,...$settings->get($id)];
             case 'add_monitored_service':
             case 'remove_monitored_service':

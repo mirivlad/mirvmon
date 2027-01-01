@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
+use App\Repositories\StorageHealthRepository;
 use App\Services\AgentCredential;
 use App\Services\AgentCredentialIssuer;
 use App\Services\AgentArtifactCatalog;
@@ -155,12 +156,17 @@ final class AgentController
             return $this->jsonError($response, 401, 'invalid_token');
         }
 
+        $storageReady = StorageHealthRepository::ready($this->pdo);
+        $storageSelect = $storageReady
+            ? 'agent_configs.storage_poll_interval_seconds'
+            : '300';
         $statement = $this->pdo->prepare(
             'SELECT
                 agent_tokens.server_id,
                 agent_configs.interval_seconds,
                 agent_configs.monitor_services,
                 agent_configs.enabled,
+                ' . $storageSelect . ' AS storage_poll_interval_seconds,
                 servers.agent_capabilities
              FROM agent_tokens
              INNER JOIN servers ON servers.id = agent_tokens.server_id
@@ -214,6 +220,13 @@ final class AgentController
             );
             $payload['probe_revision'] = $probeConfig['revision'];
             $payload['probe_jobs'] = $probeConfig['jobs'];
+        }
+        if ($storageReady && in_array('storage_health_v1', $capabilities, true)) {
+            $payload['storage_health_v1'] = true;
+            $payload['storage_poll_interval_seconds'] = max(
+                60,
+                min(86400, (int) ($config['storage_poll_interval_seconds'] ?? 300))
+            );
         }
 
         return $this->json($response, $payload);
@@ -270,8 +283,11 @@ final class AgentController
              ON CONFLICT (server_id) DO NOTHING'
         );
         $insert->execute(['server_id' => $serverId]);
+        $storageColumn = StorageHealthRepository::agentConfigColumnAvailable($this->pdo);
+        $storageSelect = $storageColumn ? 'storage_poll_interval_seconds' : '300';
         $statement = $this->pdo->prepare(
-            'SELECT interval_seconds, monitor_services, enabled, website_probe_enabled
+            'SELECT interval_seconds, monitor_services, enabled, website_probe_enabled, '
+            . $storageSelect . ' AS storage_poll_interval_seconds
              FROM agent_configs
              WHERE server_id = :server_id'
         );
@@ -286,6 +302,7 @@ final class AgentController
             'monitor_services' => $this->decodeStringList($config['monitor_services']),
             'enabled' => $this->toBool($config['enabled']),
             'website_probe_enabled' => $this->toBool($config['website_probe_enabled'] ?? false),
+            'storage_poll_interval_seconds' => (int) ($config['storage_poll_interval_seconds'] ?? 300),
         ]);
     }
 
@@ -334,8 +351,26 @@ final class AgentController
         if (array_key_exists('website_probe_enabled', $body) && $websiteProbeEnabled === null) {
             return $this->jsonError($response, 422, 'invalid_config');
         }
+        $storageInterval = null;
+        if (array_key_exists('storage_poll_interval_seconds', $body)) {
+            $storageInterval = filter_var(
+                $body['storage_poll_interval_seconds'],
+                FILTER_VALIDATE_INT,
+                ['options' => ['min_range' => 60, 'max_range' => 86400]]
+            );
+            if ($storageInterval === false) {
+                return $this->jsonError($response, 422, 'invalid_config');
+            }
+        }
         try {
-            (new \App\Services\AgentSettingsService($this->pdo))->save($serverId, $interval, $services, $enabled, $websiteProbeEnabled);
+            (new \App\Services\AgentSettingsService($this->pdo))->save(
+                $serverId,
+                $interval,
+                $services,
+                $enabled,
+                $websiteProbeEnabled,
+                $storageInterval
+            );
         } catch (InvalidArgumentException) {
             return $this->jsonError($response, 422, 'invalid_config');
         }

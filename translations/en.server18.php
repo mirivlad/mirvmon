@@ -6,6 +6,7 @@ return [
     'server18.tabs.label' => 'Server sections',
     'server18.tabs.overview' => 'Overview',
     'server18.tabs.metrics' => 'Metrics',
+    'server18.tabs.storage' => 'Storage',
     'server18.tabs.services' => 'Services',
     'server18.tabs.events' => 'Events',
     'server18.tabs.agent' => 'Agent',
