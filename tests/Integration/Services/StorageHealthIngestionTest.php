@@ -522,6 +522,299 @@ final class StorageHealthIngestionTest extends TestCase
         )->fetchColumn());
     }
 
+    public function testDelayedSameEpochStorageBehindHostReportIsCurrent(): void
+    {
+        $healthy = $this->health(
+            'ok',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'healthy')]
+        );
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000230',
+            $this->sampleTime(-120),
+            $healthy
+        ));
+        self::assertSame(
+            '60000000-0000-4000-8000-000000000230',
+            (string) self::$pdo?->query(
+                'SELECT storage_identity_changed_sample_id FROM servers WHERE id = ' . $this->serverId
+            )->fetchColumn()
+        );
+        $this->ingestion->ingest(new MetricsEnvelope(
+            2,
+            '60000000-0000-4000-8000-000000000231',
+            new DateTimeImmutable($this->sampleTime(-5)),
+            $this->token,
+            ['cpu.load_1' => 1.0],
+            [],
+            null,
+            '0.11.0',
+            'Debian 13',
+            'linux-amd64',
+            ['storage_health_v1'],
+            [],
+            null
+        ));
+        $failed = $this->health(
+            'failed',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'failed', 'smart_status_failed')]
+        );
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000232',
+            $this->sampleTime(-10),
+            $failed
+        ));
+        self::assertSame(2, $this->tableCount('storage_health_samples'));
+        self::assertSame('failed', (string) self::$pdo?->query(
+            "SELECT health->>'status' FROM storage_health_current WHERE server_id = " . $this->serverId
+        )->fetchColumn());
+        self::assertSame(
+            ['device:sda', 'critical'],
+            self::$pdo?->query(
+                "SELECT subject, severity FROM alerts
+                 WHERE kind = 'storage' AND resolved = FALSE"
+            )->fetch(PDO::FETCH_NUM)
+        );
+
+        // Older same-epoch storage still cannot roll current state back.
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000233',
+            $this->sampleTime(-30),
+            $healthy
+        ));
+        self::assertSame(3, $this->tableCount('storage_health_samples'));
+        self::assertSame('failed', (string) self::$pdo?->query(
+            "SELECT health->>'status' FROM storage_health_current WHERE server_id = " . $this->serverId
+        )->fetchColumn());
+        self::assertSame(1, $this->tableCount('alerts'));
+
+        // A delayed conflicting identity is history-only and cannot replace
+        // capabilities or the current same-epoch snapshot.
+        $this->ingestion->ingest(new MetricsEnvelope(
+            2,
+            '60000000-0000-4000-8000-000000000234',
+            new DateTimeImmutable($this->sampleTime(-8)),
+            $this->token,
+            [],
+            [],
+            null,
+            '0.12.0',
+            'Debian 13',
+            'linux-amd64',
+            ['self_update_v1', 'storage_health_v1'],
+            [],
+            $healthy
+        ));
+        self::assertSame(4, $this->tableCount('storage_health_samples'));
+        self::assertSame('0.11.0', (string) self::$pdo?->query(
+            'SELECT agent_version FROM servers WHERE id = ' . $this->serverId
+        )->fetchColumn());
+        self::assertSame('failed', (string) self::$pdo?->query(
+            "SELECT health->>'status' FROM storage_health_current WHERE server_id = " . $this->serverId
+        )->fetchColumn());
+        self::assertSame(1, $this->tableCount('alerts'));
+
+        // Same version/artifact but conflicting capability identity also stays
+        // history-only.
+        $this->ingestion->ingest(new MetricsEnvelope(
+            2,
+            '60000000-0000-4000-8000-000000000235',
+            new DateTimeImmutable($this->sampleTime(-7)),
+            $this->token,
+            [],
+            [],
+            null,
+            '0.11.0',
+            'Debian 13',
+            'linux-amd64',
+            ['storage_health_v1', 'self_update_v1'],
+            [],
+            $healthy
+        ));
+        self::assertSame(5, $this->tableCount('storage_health_samples'));
+        self::assertSame('failed', (string) self::$pdo?->query(
+            "SELECT health->>'status' FROM storage_health_current WHERE server_id = " . $this->serverId
+        )->fetchColumn());
+        self::assertSame(
+            ['storage_health_v1'],
+            json_decode((string) self::$pdo?->query(
+                'SELECT agent_capabilities FROM servers WHERE id = ' . $this->serverId
+            )->fetchColumn(), true, 512, JSON_THROW_ON_ERROR)
+        );
+        self::assertSame(1, $this->tableCount('alerts'));
+    }
+
+    public function testDelayedStorageTimestampTieUsesStorageOrder(): void
+    {
+        $healthy = $this->health(
+            'ok',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'healthy')]
+        );
+        $failed = $this->health(
+            'failed',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'failed', 'smart_status_failed')]
+        );
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000220',
+            $this->sampleTime(-120),
+            $healthy
+        ));
+        $this->ingestion->ingest(new MetricsEnvelope(
+            2,
+            '60000000-0000-4000-8000-000000000230',
+            new DateTimeImmutable($this->sampleTime(-5)),
+            $this->token,
+            ['cpu.load_1' => 1.0],
+            [],
+            null,
+            '0.11.0',
+            'Debian 13',
+            'linux-amd64',
+            ['storage_health_v1'],
+            [],
+            null
+        ));
+        // Same timestamp as the newer host report but a lower sample id:
+        // identity ordering rejects the metadata, storage ordering still
+        // accepts the newer same-epoch snapshot.
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000229',
+            $this->sampleTime(-5),
+            $failed
+        ));
+        self::assertSame('failed', (string) self::$pdo?->query(
+            "SELECT health->>'status' FROM storage_health_current WHERE server_id = " . $this->serverId
+        )->fetchColumn());
+        self::assertSame(1, $this->tableCount('alerts'));
+
+        // Same-epoch tie against current storage with a lower sample id is a
+        // delayed rollback and must not overwrite current/alerts.
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000228',
+            $this->sampleTime(-5),
+            $healthy
+        ));
+        self::assertSame(3, $this->tableCount('storage_health_samples'));
+        self::assertSame('failed', (string) self::$pdo?->query(
+            "SELECT health->>'status' FROM storage_health_current WHERE server_id = " . $this->serverId
+        )->fetchColumn());
+        self::assertSame(1, $this->tableCount('alerts'));
+    }
+
+    public function testDelayedStorageRejectsPreTransitionIdentity(): void
+    {
+        $healthy = $this->health(
+            'ok',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'healthy')]
+        );
+        $failed = $this->health(
+            'failed',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'failed', 'smart_status_failed')]
+        );
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000260',
+            $this->sampleTime(-180),
+            $healthy
+        ));
+        // New identity transition at -60s without a storage snapshot.
+        $this->ingestion->ingest(new MetricsEnvelope(
+            2,
+            '60000000-0000-4000-8000-000000000261',
+            new DateTimeImmutable($this->sampleTime(-60)),
+            $this->token,
+            [],
+            [],
+            null,
+            '0.12.0',
+            'Debian 13',
+            'linux-amd64',
+            ['self_update_v1', 'storage_health_v1'],
+            [],
+            null
+        ));
+        // Matching new identity, but tuple and timestamp before transition.
+        $this->ingestion->ingest(new MetricsEnvelope(
+            2,
+            '60000000-0000-4000-8000-000000000239',
+            new DateTimeImmutable($this->sampleTime(-60)),
+            $this->token,
+            [],
+            [],
+            null,
+            '0.12.0',
+            'Debian 13',
+            'linux-amd64',
+            ['self_update_v1', 'storage_health_v1'],
+            [],
+            $failed
+        ));
+        $this->ingestion->ingest(new MetricsEnvelope(
+            2,
+            '60000000-0000-4000-8000-000000000240',
+            new DateTimeImmutable($this->sampleTime(-90)),
+            $this->token,
+            [],
+            [],
+            null,
+            '0.12.0',
+            'Debian 13',
+            'linux-amd64',
+            ['self_update_v1', 'storage_health_v1'],
+            [],
+            $failed
+        ));
+        // Conflicting older identity is history-only as well.
+        $this->ingestion->ingest(new MetricsEnvelope(
+            2,
+            '60000000-0000-4000-8000-000000000241',
+            new DateTimeImmutable($this->sampleTime(-70)),
+            $this->token,
+            [],
+            [],
+            null,
+            '0.11.0',
+            'Debian 13',
+            'linux-amd64',
+            ['storage_health_v1'],
+            [],
+            $failed
+        ));
+        self::assertSame(4, $this->tableCount('storage_health_samples'));
+        self::assertSame('ok', (string) self::$pdo?->query(
+            "SELECT health->>'status' FROM storage_health_current WHERE server_id = " . $this->serverId
+        )->fetchColumn());
+        self::assertSame(0, $this->tableCount('alerts'));
+        self::assertSame('0.12.0', (string) self::$pdo?->query(
+            'SELECT agent_version FROM servers WHERE id = ' . $this->serverId
+        )->fetchColumn());
+
+        // Same timestamp as transition but a higher sample id is post-transition.
+        $this->ingestion->ingest(new MetricsEnvelope(
+            2,
+            '60000000-0000-4000-8000-000000000262',
+            new DateTimeImmutable($this->sampleTime(-60)),
+            $this->token,
+            [],
+            [],
+            null,
+            '0.12.0',
+            'Debian 13',
+            'linux-amd64',
+            ['self_update_v1', 'storage_health_v1'],
+            [],
+            $failed
+        ));
+        self::assertSame('failed', (string) self::$pdo?->query(
+            "SELECT health->>'status' FROM storage_health_current WHERE server_id = " . $this->serverId
+        )->fetchColumn());
+        self::assertSame(1, $this->tableCount('alerts'));
+    }
+
     public function testOutOfOrderIdentityReportDoesNotOverwriteCapabilities(): void
     {
         $healthy = $this->health(

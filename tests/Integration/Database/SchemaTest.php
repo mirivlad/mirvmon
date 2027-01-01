@@ -39,6 +39,7 @@ final class SchemaTest extends TestCase
         self::assertFileExists(dirname(__DIR__, 3) . '/migrations/041_service_activation_metadata.sql');
         self::assertFileExists(dirname(__DIR__, 3) . '/migrations/042_storage_health.sql');
         self::assertFileExists(dirname(__DIR__, 3) . '/migrations/043_storage_identity_tracking.sql');
+        self::assertFileExists(dirname(__DIR__, 3) . '/migrations/044_storage_identity_transition_tuple.sql');
 
         if (getenv('TEST_DB_HOST') === false) {
             self::markTestSkipped('Set TEST_DB_* to run the TimescaleDB integration suite.');
@@ -238,7 +239,7 @@ final class SchemaTest extends TestCase
         self::assertSame([], $migrator->migrate());
 
         $count = self::$pdo?->query('SELECT count(*) FROM schema_migrations')->fetchColumn();
-        self::assertSame('43', (string) $count);
+        self::assertSame('44', (string) $count);
     }
 
     public function testStorageHealthSchemaSupportsCurrentHistoryAndAlerts(): void
@@ -285,7 +286,8 @@ final class SchemaTest extends TestCase
                AND (
                    (table_name = 'servers' AND column_name IN (
                        'agent_identity_report_at', 'agent_identity_sample_id',
-                       'storage_identity_epoch', 'storage_identity_changed_at'
+                       'storage_identity_epoch', 'storage_identity_changed_at',
+                       'storage_identity_changed_sample_id'
                    ))
                    OR (table_name = 'storage_health_current' AND column_name = 'agent_epoch')
                )
@@ -295,6 +297,7 @@ final class SchemaTest extends TestCase
             'servers.agent_identity_report_at',
             'servers.agent_identity_sample_id',
             'servers.storage_identity_changed_at',
+            'servers.storage_identity_changed_sample_id',
             'servers.storage_identity_epoch',
             'storage_health_current.agent_epoch',
         ], $identityColumns);

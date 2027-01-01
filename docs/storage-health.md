@@ -98,13 +98,18 @@ envelope. Сервер возвращает в `GET /api/v1/agent/config` фла
   показываются как текущее `ok/healthy`. В ответе явно присутствуют
   `fresh`, `stale`, `freshness`, `reason`, `stale_after_seconds` и отдельный
   `last_known`; история при этом сохраняется;
-- сервер хранит поколение и момент последней смены capability/идентичности
-  агента (миграция 043: `storage_identity_epoch`,
-  `storage_identity_changed_at` и `agent_epoch` снимка). После смены версии,
-  сборки или capability старый снимок не должен «воскресать» как `fresh`:
-  требуется новый отчёт хранилища после перехода (`capability_changed`);
-  метаданные из запоздалых/out-of-order конвертов не перезаписывают более
-  свежую идентичность агента, а их storage-снимок остаётся только в истории.
+- сервер хранит поколение и tuple перехода capability/идентичности агента
+  (миграции 043–044: `storage_identity_epoch`,
+  `storage_identity_changed_at/sample_id` и `agent_epoch` снимка). После
+  смены версии, сборки или capability старый снимок не должен «воскресать»
+  как `fresh`: требуется новый отчёт хранилища после перехода
+  (`capability_changed`); метаданные из запоздалых/out-of-order конвертов не
+  перезаписывают более свежую идентичность агента. Порядок identity-наблюдений
+  отделён от допустимости storage-снимка: запоздалый снимок с той же
+  идентичностью в текущем epoch принимается, если он новее текущего storage
+  по `(sample_time, sample_id)`, даже если после него уже пришёл обычный
+  host-only отчёт; конфликтующая идентичность и pre-transition снимки
+  остаются только в истории, а старый снимок не откатывает текущее состояние.
 
 ## Хранение, история и оповещения
 
@@ -120,7 +125,10 @@ envelope. Сервер возвращает в `GET /api/v1/agent/config` фла
 (`storage_identity_epoch`, `storage_identity_changed_at`,
 `agent_identity_report_at/sample_id` и `agent_epoch` текущего снимка), чтобы
 восстановление capability не могло автоматически вернуть старый healthy-снимок
-без нового отчёта.
+без нового отчёта. Миграция 044 добавляет
+`storage_identity_changed_sample_id` — полный tuple перехода
+`(sample_time, sample_id)` для проверки delayed/pre-transition storage-снимков
+при сохранении N-1 совместимости со схемой 043.
 
 Оповещения создаются при переходе массива или накопителя в `degraded`/`failed`
 (`warning`/`critical`) и снимаются только после явного `healthy` из свежего

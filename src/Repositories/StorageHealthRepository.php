@@ -54,6 +54,19 @@ final class StorageHealthRepository
         return $statement !== false && (bool) $statement->fetchColumn();
     }
 
+    public static function identityTransitionSampleAvailable(PDO $pdo): bool
+    {
+        $statement = $pdo->query(
+            "SELECT count(*) = 1
+             FROM information_schema.columns
+             WHERE table_schema = current_schema()
+               AND table_name = 'servers'
+               AND column_name = 'storage_identity_changed_sample_id'"
+        );
+
+        return $statement !== false && (bool) $statement->fetchColumn();
+    }
+
     public static function agentConfigColumnAvailable(PDO $pdo): bool
     {
         $statement = $pdo->query(

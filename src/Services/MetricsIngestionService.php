@@ -22,6 +22,7 @@ final class MetricsIngestionService
     private readonly StorageHealthProcessor $storageHealth;
     private ?bool $serviceMetadataColumnsAvailable = null;
     private ?bool $identityTrackingAvailable = null;
+    private ?bool $identityTransitionSampleAvailable = null;
 
     public function __construct(
         private readonly PDO $pdo,
@@ -66,8 +67,8 @@ final class MetricsIngestionService
                 );
                 $this->updateServices($server, $envelope);
             }
-            $identityAccepted = $this->updateServerAndToken($server['id'], $envelope);
-            $this->storageHealth->process($server, $envelope, $identityAccepted);
+            $storageEligible = $this->updateServerAndToken($server['id'], $envelope);
+            $this->storageHealth->process($server, $envelope, $storageEligible);
             $this->websiteProbes?->ingest($server['id'], $envelope);
             $this->outbox->flushMaintenanceDeferralsForServer($server['id']);
 
@@ -262,9 +263,15 @@ final class MetricsIngestionService
     ): bool {
         $timestamp = $this->timestamp($envelope->sampleTime);
         $identityAccepted = true;
+        $storageEligible = true;
         if ($this->identityTrackingAvailable()) {
+            $transitionSampleSelect = $this->identityTransitionSampleAvailable()
+                ? 'storage_identity_changed_sample_id'
+                : 'NULL::uuid AS storage_identity_changed_sample_id';
             $existingStatement = $this->pdo->prepare(
-                'SELECT agent_identity_report_at, agent_identity_sample_id
+                'SELECT agent_identity_report_at, agent_identity_sample_id,
+                        agent_version, agent_artifact, agent_capabilities,
+                        storage_identity_changed_at, ' . $transitionSampleSelect . '
                  FROM servers
                  WHERE id = :server_id
                  FOR UPDATE'
@@ -284,6 +291,9 @@ final class MetricsIngestionService
                 ) {
                     $identityAccepted = false;
                 }
+            }
+            if (!$identityAccepted && is_array($existing)) {
+                $storageEligible = $this->delayedStorageEligible($existing, $envelope);
             }
             $server = $this->pdo->prepare(
                 'UPDATE servers
@@ -392,7 +402,90 @@ final class MetricsIngestionService
         );
         $token->execute(['server_id' => $serverId]);
 
-        return $identityAccepted;
+        return $storageEligible;
+    }
+
+    /**
+     * A delayed envelope may still carry a valid storage snapshot for the
+     * current identity epoch. It must not overwrite newer identity metadata,
+     * but storage eligibility is independent of the latest host-only report.
+     *
+     * @param array<string, mixed> $existing
+     */
+    private function delayedStorageEligible(array $existing, MetricsEnvelope $envelope): bool
+    {
+        if (
+            $envelope->agentVersion !== null
+            && $envelope->agentVersion !== ($existing['agent_version'] ?? null)
+        ) {
+            return false;
+        }
+        $serverArtifact = $existing['agent_artifact'] ?? null;
+        if ($envelope->agentArtifact !== null) {
+            if ($serverArtifact !== $envelope->agentArtifact) {
+                return false;
+            }
+        } elseif ($serverArtifact !== null) {
+            return false;
+        }
+        if (
+            $this->canonicalCapabilitySet($existing['agent_capabilities'] ?? '[]')
+            !== $this->canonicalCapabilitySet($envelope->agentCapabilities)
+        ) {
+            return false;
+        }
+
+        return $this->isAtOrAfterIdentityTransition($existing, $envelope);
+    }
+
+    /** @param array<string, mixed> $existing */
+    private function isAtOrAfterIdentityTransition(
+        array $existing,
+        MetricsEnvelope $envelope
+    ): bool {
+        $changedAt = $existing['storage_identity_changed_at'] ?? null;
+        if ($changedAt === null || $changedAt === '') {
+            return true;
+        }
+        $transitionTime = new DateTimeImmutable((string) $changedAt);
+        if ($envelope->sampleTime < $transitionTime) {
+            return false;
+        }
+        if ($envelope->sampleTime > $transitionTime) {
+            return true;
+        }
+        $changedSampleId = $existing['storage_identity_changed_sample_id'] ?? null;
+        if ($changedSampleId === null || $changedSampleId === '') {
+            return true;
+        }
+
+        return strcmp($envelope->sampleId, (string) $changedSampleId) >= 0;
+    }
+
+    /** @return list<string> */
+    private function canonicalCapabilitySet(mixed $capabilities): array
+    {
+        if (is_string($capabilities)) {
+            try {
+                $decoded = json_decode($capabilities, true, 512, JSON_THROW_ON_ERROR);
+            } catch (JsonException) {
+                return [];
+            }
+            $capabilities = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($capabilities)) {
+            return [];
+        }
+        $normalized = [];
+        foreach ($capabilities as $capability) {
+            if (is_string($capability) && $capability !== '') {
+                $normalized[] = $capability;
+            }
+        }
+        $normalized = array_values(array_unique($normalized));
+        sort($normalized, SORT_STRING);
+
+        return $normalized;
     }
 
     private function identityTrackingAvailable(): bool
@@ -403,6 +496,18 @@ final class MetricsIngestionService
         $this->identityTrackingAvailable = StorageHealthRepository::identityTrackingAvailable($this->pdo);
 
         return $this->identityTrackingAvailable;
+    }
+
+    private function identityTransitionSampleAvailable(): bool
+    {
+        if ($this->identityTransitionSampleAvailable !== null) {
+            return $this->identityTransitionSampleAvailable;
+        }
+        $this->identityTransitionSampleAvailable = StorageHealthRepository::identityTransitionSampleAvailable(
+            $this->pdo
+        );
+
+        return $this->identityTransitionSampleAvailable;
     }
 
     private function reconcileAgentUpdate(

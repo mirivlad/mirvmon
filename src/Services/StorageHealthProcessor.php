@@ -26,7 +26,7 @@ final class StorageHealthProcessor
     public function process(
         array $server,
         MetricsEnvelope $envelope,
-        bool $identityAccepted = true
+        bool $storageEligible = true
     ): void {
         $health = $envelope->storageHealth;
         if ($health === null || !$this->schemaAvailable()) {
@@ -48,7 +48,7 @@ final class StorageHealthProcessor
             'sample_id' => $envelope->sampleId,
             'health' => $encoded,
         ]);
-        if (!$identityAccepted) {
+        if (!$storageEligible) {
             return;
         }
 
