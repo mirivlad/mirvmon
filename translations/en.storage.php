@@ -100,4 +100,7 @@ return [
     'storage.reason.smart_past_failure' => 'past SMART attribute failure recorded',
     'storage.reason.smart_error_log' => 'device error log contains errors',
     'storage.reason.smart_self_test_log' => 'self-test log contains errors',
+    'storage.current.capability_changed' => 'The agent version/build or capability set changed; a new reliable storage report is required.',
+    'storage.reason.capability_changed' => 'the last snapshot belongs to a previous agent/capability epoch',
+    'storage.reason.smartctl_invalid_exit' => 'smartctl exited with an invalid status or signal',
 ];

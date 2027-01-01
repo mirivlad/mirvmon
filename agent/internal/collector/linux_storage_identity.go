@@ -39,6 +39,20 @@ func (collector *linuxCollector) mdArrayIdentity(name string) string {
 }
 
 func (collector *linuxCollector) storageDeviceIdentity(name string) string {
+	if controller, ok := nvmeControllerName(name); ok {
+		// NVMe namespace-level wwids change whenever a namespace is removed or
+		// re-enumerated. Prefer controller-level identity so alerts and history
+		// survive namespace set changes.
+		for _, path := range []string{
+			"/sys/class/nvme/" + controller + "/serial",
+			"/sys/class/nvme/" + controller + "/wwid",
+		} {
+			if value := collector.readIdentityFile(path); value != "" {
+				return stableStorageID("disk", value)
+			}
+		}
+		return ""
+	}
 	candidates := []string{
 		"/sys/block/" + name + "/device/wwid",
 		"/sys/block/" + name + "/wwid",
@@ -46,21 +60,18 @@ func (collector *linuxCollector) storageDeviceIdentity(name string) string {
 		"/sys/block/" + name + "/serial",
 		"/sys/block/" + name + "/device/unique_id",
 	}
-	if controller, ok := nvmeControllerName(name); ok {
-		candidates = append(candidates,
-			"/sys/class/nvme/"+controller+"/serial",
-			"/sys/class/nvme/"+controller+"/wwid",
-		)
-	}
 	for _, path := range candidates {
-		contents, err := collector.source.readFile(path)
-		if err != nil {
-			continue
-		}
-		value := strings.TrimSpace(string(contents))
-		if value != "" {
+		if value := collector.readIdentityFile(path); value != "" {
 			return stableStorageID("disk", value)
 		}
 	}
 	return ""
+}
+
+func (collector *linuxCollector) readIdentityFile(path string) string {
+	contents, err := collector.source.readFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(contents))
 }

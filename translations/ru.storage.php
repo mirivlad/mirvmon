@@ -100,4 +100,7 @@ return [
     'storage.reason.smart_past_failure' => 'зафиксирован прошлый отказ SMART-атрибута',
     'storage.reason.smart_error_log' => 'в журнале ошибок устройства есть ошибки',
     'storage.reason.smart_self_test_log' => 'в журнале self-test есть ошибки',
+    'storage.current.capability_changed' => 'Сменилась версия/сборка агента или набор capability; требуется новый достоверный отчёт хранилища.',
+    'storage.reason.capability_changed' => 'последний снимок относится к предыдущему поколению агента или capability',
+    'storage.reason.smartctl_invalid_exit' => 'smartctl завершился некорректным кодом или сигналом',
 ];

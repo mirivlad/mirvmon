@@ -222,9 +222,12 @@ stale snapshots, offline/inactive servers, capability loss and incomplete
 SMART telemetry never appear as current healthy state, while history remains
 available. Stable device/array `id` values are hashed identifiers (raw serial
 numbers are not returned); alert identity survives renames and does not falsely
-recover a replaced or disappeared disk. NVMe wear is reported without clamping
-values above 100. History keeps at most 60 days of raw snapshots.
-Deployment and schema details are in [Мониторинг RAID и SMART](storage-health.md).
+recover a replaced or disappeared disk. NVMe controller identity is preferred
+over namespace-specific identifiers. Agent/capability changes require a new
+storage report (`capability_changed`) and stale or incomplete subsystem data
+never clears active alerts. NVMe wear is reported without clamping values above
+100. History keeps at most 60 days of raw snapshots. Deployment and schema
+details are in [Мониторинг RAID и SMART](storage-health.md).
 
 ## Agent and threshold management
 

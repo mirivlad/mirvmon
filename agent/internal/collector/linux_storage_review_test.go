@@ -219,6 +219,86 @@ func TestStorageReviewSmartctlSerialBecomesOpaqueStableIdentity(t *testing.T) {
 	}
 }
 
+func TestStorageReviewNVMeControllerIdentitySurvivesNamespaceRemoval(t *testing.T) {
+	fixture := func(names []string) string {
+		source := storageFixtureSource("", names, func(string) (string, string, error) {
+			return `{"device":{"type":"nvme","protocol":"NVMe"},"smart_status":{"passed":true},"serial_number":"CTRL-ABC","nvme_smart_health_information_log":{"critical_warning":0,"percentage_used":5,"media_errors":0}}`, "", nil
+		})
+		baseRead := source.readFile
+		source.readFile = func(path string) ([]byte, error) {
+			switch path {
+			case "/sys/class/nvme/nvme0/serial":
+				return []byte("CTRL-ABC\n"), nil
+			case "/sys/block/nvme0n1/wwid":
+				return []byte("eui.NAMESPACE-ONE\n"), nil
+			case "/sys/block/nvme0n2/wwid":
+				return []byte("eui.NAMESPACE-TWO\n"), nil
+			default:
+				return baseRead(path)
+			}
+		}
+		health := newLinuxCollector(source).CollectStorageHealth(context.Background())
+		if len(health.Smart.Devices) != 1 {
+			t.Fatalf("expected one deduplicated NVMe controller: %#v", health.Smart.Devices)
+		}
+		return health.Smart.Devices[0].ID
+	}
+	first := fixture([]string{"nvme0n1", "nvme0n2"})
+	second := fixture([]string{"nvme0n2"})
+	third := fixture([]string{"nvme0n1"})
+	if first == "" || second == "" || first != second || first != third {
+		t.Fatalf("NVMe controller identity changed across namespace changes: before=%s n2=%s n1=%s", first, second, third)
+	}
+	if first != stableStorageID("disk", "CTRL-ABC") {
+		t.Fatalf("NVMe identity did not prefer controller serial: %s", first)
+	}
+
+	controllerWwidFixture := storageFixtureSource("", []string{"nvme0n1", "nvme0n2"}, func(string) (string, string, error) {
+		return `{"device":{"type":"nvme","protocol":"NVMe"},"smart_status":{"passed":true}}`, "", nil
+	})
+	baseRead := controllerWwidFixture.readFile
+	controllerWwidFixture.readFile = func(path string) ([]byte, error) {
+		switch path {
+		case "/sys/class/nvme/nvme0/wwid":
+			return []byte("eui.CONTROLLER-LEVEL\n"), nil
+		case "/sys/block/nvme0n1/wwid":
+			return []byte("eui.NAMESPACE-ONE\n"), nil
+		case "/sys/block/nvme0n2/wwid":
+			return []byte("eui.NAMESPACE-TWO\n"), nil
+		default:
+			return baseRead(path)
+		}
+	}
+	health := newLinuxCollector(controllerWwidFixture).CollectStorageHealth(context.Background())
+	if len(health.Smart.Devices) != 1 ||
+		health.Smart.Devices[0].ID != stableStorageID("disk", "eui.CONTROLLER-LEVEL") {
+		t.Fatalf("NVMe namespace wwid overrode controller identity: %#v", health.Smart.Devices)
+	}
+}
+
+func TestStorageReviewSignaledOrInvalidSmartctlExitIsNotFailure(t *testing.T) {
+	got := parseSmartctlDevice("sda", `{"smart_status":{"passed":true}}`, "", errors.New("exit status -1"))
+	if got.Status == "failed" {
+		t.Fatalf("signaled process was falsely classified as disk failure: %#v", got)
+	}
+	if got.Status != "unknown" || got.Reason != "smartctl_invalid_exit" {
+		t.Fatalf("signaled status must be unknown/invalid, got %#v", got)
+	}
+	invalidJSON := parseSmartctlDevice("sda", `{"smart_status":{"passed":true},"smartctl":{"exit_status":256}}`, "", nil)
+	if invalidJSON.Status != "unknown" || invalidJSON.Reason != "smartctl_invalid_exit" {
+		t.Fatalf("out-of-range exit status must be unknown: %#v", invalidJSON)
+	}
+	negativeJSON := parseSmartctlDevice("sda", `{"smart_status":{"passed":true},"smartctl":{"exit_status":-1}}`, "", nil)
+	if negativeJSON.Status != "unknown" || negativeJSON.Reason != "smartctl_invalid_exit" {
+		t.Fatalf("negative exit status must be unknown: %#v", negativeJSON)
+	}
+	// Explicit reliable failure evidence still wins over a broken exit status.
+	explicitFailure := parseSmartctlDevice("sda", `{"smart_status":{"passed":false}}`, "", errors.New("exit status -1"))
+	if explicitFailure.Status != "failed" || explicitFailure.Reason != "smart_status_failed" {
+		t.Fatalf("explicit SMART failure was suppressed by invalid exit status: %#v", explicitFailure)
+	}
+}
+
 func TestStorageReviewUnsupportedDevicesKeepSysfsIdentity(t *testing.T) {
 	source := storageFixtureSource("", []string{"sda"}, func(string) (string, string, error) {
 		return "", "", errors.New("must not run")

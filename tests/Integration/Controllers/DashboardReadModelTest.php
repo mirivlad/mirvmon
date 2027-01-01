@@ -317,9 +317,12 @@ final class DashboardReadModelTest extends TestCase
             "UPDATE servers SET agent_capabilities = '[\"storage_health_v1\"]'::jsonb WHERE id = :id"
         )->execute(['id' => $this->serverId]);
         self::$pdo?->prepare(
-            "INSERT INTO storage_health_current (server_id, sample_time, sample_id, health)
-             VALUES (:server_id, CURRENT_TIMESTAMP, '10000000-0000-4000-8000-000000000099', CAST(:health AS jsonb))"
-        )->execute(['server_id' => $this->serverId, 'health' => $json]);
+            "INSERT INTO storage_health_current (server_id, sample_time, sample_id, health, agent_epoch)
+             VALUES (
+                :server_id, CURRENT_TIMESTAMP, '10000000-0000-4000-8000-000000000099', CAST(:health AS jsonb),
+                (SELECT storage_identity_epoch FROM servers WHERE id = :epoch_server)
+             )"
+        )->execute(['server_id' => $this->serverId, 'epoch_server' => $this->serverId, 'health' => $json]);
         self::$pdo?->prepare(
             "INSERT INTO storage_health_samples (server_id, sample_time, sample_id, health)
              VALUES (:server_id, CURRENT_TIMESTAMP, '10000000-0000-4000-8000-000000000099', CAST(:health AS jsonb))"

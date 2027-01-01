@@ -9,6 +9,7 @@ use App\Domain\Metrics\MetricsEnvelope;
 use App\Domain\Metrics\ServiceStateClassifier;
 use App\Repositories\AgentUpdateRepository;
 use App\Repositories\NotificationOutboxRepository;
+use App\Repositories\StorageHealthRepository;
 use DateTimeImmutable;
 use JsonException;
 use PDO;
@@ -20,6 +21,7 @@ final class MetricsIngestionService
     private readonly ServiceStateClassifier $serviceClassifier;
     private readonly StorageHealthProcessor $storageHealth;
     private ?bool $serviceMetadataColumnsAvailable = null;
+    private ?bool $identityTrackingAvailable = null;
 
     public function __construct(
         private readonly PDO $pdo,
@@ -64,8 +66,8 @@ final class MetricsIngestionService
                 );
                 $this->updateServices($server, $envelope);
             }
-            $this->storageHealth->process($server, $envelope);
-            $this->updateServerAndToken($server['id'], $envelope);
+            $identityAccepted = $this->updateServerAndToken($server['id'], $envelope);
+            $this->storageHealth->process($server, $envelope, $identityAccepted);
             $this->websiteProbes?->ingest($server['id'], $envelope);
             $this->outbox->flushMaintenanceDeferralsForServer($server['id']);
 
@@ -257,40 +259,125 @@ final class MetricsIngestionService
     private function updateServerAndToken(
         int $serverId,
         MetricsEnvelope $envelope
-    ): void {
+    ): bool {
         $timestamp = $this->timestamp($envelope->sampleTime);
-        $server = $this->pdo->prepare(
-            'UPDATE servers
-             SET last_metrics_at = CASE
-                    WHEN CAST(:has_metrics AS integer) = 1
-                    THEN GREATEST(COALESCE(last_metrics_at, :sample_time), :sample_time)
-                    ELSE last_metrics_at
-                 END,
-                 agent_version = COALESCE(:agent_version, agent_version),
-                 os_version = COALESCE(:os_version, os_version),
-                 agent_artifact = COALESCE(:agent_artifact, agent_artifact),
-                 agent_capabilities = CASE
-                    WHEN CAST(:has_agent_identity AS integer) = 1
-                    THEN CAST(:agent_capabilities AS jsonb)
-                    ELSE agent_capabilities
-                 END
-             WHERE id = :server_id'
-        );
-        $server->execute([
-            'server_id' => $serverId,
-            'sample_time' => $timestamp,
-            'has_metrics' => $envelope->metrics !== [] ? 1 : 0,
-            'agent_version' => $envelope->agentVersion,
-            'os_version' => $envelope->osVersion,
-            'agent_artifact' => $envelope->agentArtifact,
-            'has_agent_identity' => $envelope->agentArtifact !== null ? 1 : 0,
-            'agent_capabilities' => json_encode(
-                $envelope->agentCapabilities,
-                JSON_THROW_ON_ERROR
-            ),
-        ]);
+        $identityAccepted = true;
+        if ($this->identityTrackingAvailable()) {
+            $existingStatement = $this->pdo->prepare(
+                'SELECT agent_identity_report_at, agent_identity_sample_id
+                 FROM servers
+                 WHERE id = :server_id
+                 FOR UPDATE'
+            );
+            $existingStatement->execute(['server_id' => $serverId]);
+            $existing = $existingStatement->fetch();
+            if (is_array($existing) && ($existing['agent_identity_report_at'] ?? null) !== null) {
+                $existingTime = new DateTimeImmutable((string) $existing['agent_identity_report_at']);
+                if ($envelope->sampleTime < $existingTime) {
+                    $identityAccepted = false;
+                } elseif (
+                    $envelope->sampleTime == $existingTime
+                    && strcmp(
+                        $envelope->sampleId,
+                        (string) ($existing['agent_identity_sample_id'] ?? '')
+                    ) <= 0
+                ) {
+                    $identityAccepted = false;
+                }
+            }
+            $server = $this->pdo->prepare(
+                'UPDATE servers
+                 SET last_metrics_at = CASE
+                        WHEN CAST(:has_metrics AS integer) = 1
+                        THEN GREATEST(COALESCE(last_metrics_at, :sample_time), :sample_time)
+                        ELSE last_metrics_at
+                     END,
+                     agent_identity_report_at = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                        THEN CAST(:sample_time AS timestamptz)
+                        ELSE agent_identity_report_at
+                     END,
+                     agent_identity_sample_id = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                        THEN CAST(:sample_id AS uuid)
+                        ELSE agent_identity_sample_id
+                     END,
+                     agent_version = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                        THEN COALESCE(:agent_version, agent_version)
+                        ELSE agent_version
+                     END,
+                     os_version = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                        THEN COALESCE(:os_version, os_version)
+                        ELSE os_version
+                     END,
+                     agent_artifact = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                        THEN COALESCE(:agent_artifact, agent_artifact)
+                        ELSE agent_artifact
+                     END,
+                     agent_capabilities = CASE
+                        WHEN CAST(:accept_identity AS boolean)
+                         AND CAST(:has_agent_identity AS integer) = 1
+                        THEN CAST(:agent_capabilities AS jsonb)
+                        ELSE agent_capabilities
+                     END
+                 WHERE id = :server_id'
+            );
+            $server->execute([
+                'server_id' => $serverId,
+                'sample_time' => $timestamp,
+                'sample_id' => $envelope->sampleId,
+                'accept_identity' => $identityAccepted ? 'true' : 'false',
+                'has_metrics' => $envelope->metrics !== [] ? 1 : 0,
+                'agent_version' => $envelope->agentVersion,
+                'os_version' => $envelope->osVersion,
+                'agent_artifact' => $envelope->agentArtifact,
+                'has_agent_identity' => $envelope->agentArtifact !== null ? 1 : 0,
+                'agent_capabilities' => json_encode(
+                    $envelope->agentCapabilities,
+                    JSON_THROW_ON_ERROR
+                ),
+            ]);
+        } else {
+            $server = $this->pdo->prepare(
+                'UPDATE servers
+                 SET last_metrics_at = CASE
+                        WHEN CAST(:has_metrics AS integer) = 1
+                        THEN GREATEST(COALESCE(last_metrics_at, :sample_time), :sample_time)
+                        ELSE last_metrics_at
+                     END,
+                     agent_version = COALESCE(:agent_version, agent_version),
+                     os_version = COALESCE(:os_version, os_version),
+                     agent_artifact = COALESCE(:agent_artifact, agent_artifact),
+                     agent_capabilities = CASE
+                        WHEN CAST(:has_agent_identity AS integer) = 1
+                        THEN CAST(:agent_capabilities AS jsonb)
+                        ELSE agent_capabilities
+                     END
+                 WHERE id = :server_id'
+            );
+            $server->execute([
+                'server_id' => $serverId,
+                'sample_time' => $timestamp,
+                'has_metrics' => $envelope->metrics !== [] ? 1 : 0,
+                'agent_version' => $envelope->agentVersion,
+                'os_version' => $envelope->osVersion,
+                'agent_artifact' => $envelope->agentArtifact,
+                'has_agent_identity' => $envelope->agentArtifact !== null ? 1 : 0,
+                'agent_capabilities' => json_encode(
+                    $envelope->agentCapabilities,
+                    JSON_THROW_ON_ERROR
+                ),
+            ]);
+        }
 
-        if ($envelope->agentVersion !== null && $envelope->agentArtifact !== null) {
+        if (
+            $identityAccepted
+            && $envelope->agentVersion !== null
+            && $envelope->agentArtifact !== null
+        ) {
             $this->reconcileAgentUpdate(
                 $serverId,
                 $envelope->agentVersion,
@@ -304,6 +391,18 @@ final class MetricsIngestionService
              WHERE server_id = :server_id'
         );
         $token->execute(['server_id' => $serverId]);
+
+        return $identityAccepted;
+    }
+
+    private function identityTrackingAvailable(): bool
+    {
+        if ($this->identityTrackingAvailable !== null) {
+            return $this->identityTrackingAvailable;
+        }
+        $this->identityTrackingAvailable = StorageHealthRepository::identityTrackingAvailable($this->pdo);
+
+        return $this->identityTrackingAvailable;
     }
 
     private function reconcileAgentUpdate(

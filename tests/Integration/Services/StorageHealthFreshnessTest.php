@@ -178,6 +178,33 @@ final class StorageHealthFreshnessTest extends TestCase
         self::assertSame('ok', $recovered['status']);
     }
 
+    public function testCapabilityRegainWithoutNewReportDoesNotResurrectOldHealthy(): void
+    {
+        $this->storeSnapshot($this->at(-60), $this->health('ok'));
+        self::$pdo?->prepare(
+            "UPDATE servers SET agent_capabilities = '[]'::jsonb WHERE id = :id"
+        )->execute(['id' => $this->serverId]);
+        $lost = (new StorageHealthService(self::$pdo))->current($this->serverId, $this->now);
+        self::assertFalse($lost['fresh']);
+        self::assertSame('unsupported', $lost['freshness']);
+
+        self::$pdo?->prepare(
+            "UPDATE servers SET agent_capabilities = '[\"storage_health_v1\"]'::jsonb WHERE id = :id"
+        )->execute(['id' => $this->serverId]);
+        $regained = (new StorageHealthService(self::$pdo))->current($this->serverId, $this->now);
+        self::assertTrue($regained['reported']);
+        self::assertFalse($regained['fresh']);
+        self::assertTrue($regained['stale']);
+        self::assertSame('capability_changed', $regained['reason']);
+        self::assertSame('unknown', $regained['status']);
+        self::assertSame('ok', $regained['last_known']['status']);
+
+        $this->storeSnapshot($this->at(-5), $this->health('ok'));
+        $recovered = (new StorageHealthService(self::$pdo))->current($this->serverId, $this->now);
+        self::assertTrue($recovered['fresh']);
+        self::assertSame('ok', $recovered['status']);
+    }
+
     public function testOfflineInactiveAndFutureSnapshotsAreNotCurrent(): void
     {
         $this->storeSnapshot($this->at(-30), $this->health('ok'));
@@ -265,18 +292,25 @@ final class StorageHealthFreshnessTest extends TestCase
             'sample_id' => $sampleId,
             'health' => $json,
         ]);
+        $epochStatement = self::$pdo?->prepare(
+            'SELECT storage_identity_epoch FROM servers WHERE id = :id'
+        );
+        $epochStatement?->execute(['id' => $this->serverId]);
+        $epoch = (int) $epochStatement?->fetchColumn();
         self::$pdo?->prepare(
-            'INSERT INTO storage_health_current (server_id, sample_time, sample_id, health)
-             VALUES (:id, :sample_time, :sample_id, CAST(:health AS jsonb))
+            'INSERT INTO storage_health_current (server_id, sample_time, sample_id, health, agent_epoch)
+             VALUES (:id, :sample_time, :sample_id, CAST(:health AS jsonb), :agent_epoch)
              ON CONFLICT (server_id) DO UPDATE SET
                 sample_time = EXCLUDED.sample_time,
                 sample_id = EXCLUDED.sample_id,
-                health = EXCLUDED.health'
+                health = EXCLUDED.health,
+                agent_epoch = EXCLUDED.agent_epoch'
         )->execute([
             'id' => $this->serverId,
             'sample_time' => $sampleTime,
             'sample_id' => $sampleId,
             'health' => $json,
+            'agent_epoch' => $epoch,
         ]);
     }
 

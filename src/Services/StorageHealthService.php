@@ -27,6 +27,10 @@ final class StorageHealthService
         $intervalSelect = $storageColumn
             ? 'COALESCE(agent_configs.storage_poll_interval_seconds, 300)'
             : '300';
+        $identityTracking = StorageHealthRepository::identityTrackingAvailable($this->pdo);
+        $epochSelect = $identityTracking
+            ? 'servers.storage_identity_epoch'
+            : '0::bigint AS storage_identity_epoch';
         $statement = $this->pdo->prepare(
             'SELECT
                 servers.agent_capabilities,
@@ -35,7 +39,8 @@ final class StorageHealthService
                 servers.last_metrics_at,
                 agent_tokens.last_used_at AS last_contact_at,
                 COALESCE(availability.state, \'online\') AS availability_state,
-                ' . $intervalSelect . ' AS storage_poll_interval_seconds
+                ' . $intervalSelect . ' AS storage_poll_interval_seconds,
+                ' . $epochSelect . '
              FROM servers
              LEFT JOIN agent_tokens ON agent_tokens.server_id = servers.id
              LEFT JOIN agent_configs ON agent_configs.server_id = servers.id
@@ -104,6 +109,12 @@ final class StorageHealthService
             } elseif (!StorageHealthFreshness::isFresh($sampleTime, $now, $interval)) {
                 $freshness = 'stale';
                 $reason = 'stale_data';
+            } elseif (
+                $identityTracking
+                && (int) ($snapshot['agent_epoch'] ?? 0) !== (int) ($server['storage_identity_epoch'] ?? 0)
+            ) {
+                $freshness = 'stale';
+                $reason = 'capability_changed';
             } else {
                 $freshness = 'fresh';
                 $reason = '';

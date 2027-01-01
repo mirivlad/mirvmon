@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Domain\Metrics\MetricsEnvelope;
 use App\Repositories\NotificationOutboxRepository;
+use App\Repositories\StorageHealthRepository;
 use DateTimeImmutable;
 use JsonException;
 use PDO;
@@ -22,8 +23,11 @@ final class StorageHealthProcessor
     }
 
     /** @param array{id: int, name: string} $server */
-    public function process(array $server, MetricsEnvelope $envelope): void
-    {
+    public function process(
+        array $server,
+        MetricsEnvelope $envelope,
+        bool $identityAccepted = true
+    ): void {
         $health = $envelope->storageHealth;
         if ($health === null || !$this->schemaAvailable()) {
             return;
@@ -44,6 +48,9 @@ final class StorageHealthProcessor
             'sample_id' => $envelope->sampleId,
             'health' => $encoded,
         ]);
+        if (!$identityAccepted) {
+            return;
+        }
 
         $current = $this->pdo->prepare(
             'SELECT sample_time, sample_id
@@ -57,19 +64,33 @@ final class StorageHealthProcessor
             return;
         }
 
-        $this->pdo->prepare(
-            'INSERT INTO storage_health_current (server_id, sample_time, sample_id, health)
-             VALUES (:server_id, :sample_time, :sample_id, CAST(:health AS jsonb))
-             ON CONFLICT (server_id) DO UPDATE SET
-                sample_time = EXCLUDED.sample_time,
-                sample_id = EXCLUDED.sample_id,
-                health = EXCLUDED.health'
-        )->execute([
+        $identityTracking = StorageHealthRepository::identityTrackingAvailable($this->pdo);
+        $parameters = [
             'server_id' => $server['id'],
             'sample_time' => $sampleTime,
             'sample_id' => $envelope->sampleId,
             'health' => $encoded,
-        ]);
+        ];
+        $columns = 'server_id, sample_time, sample_id, health';
+        $values = ':server_id, :sample_time, :sample_id, CAST(:health AS jsonb)';
+        $updates = 'sample_time = EXCLUDED.sample_time,
+                    sample_id = EXCLUDED.sample_id,
+                    health = EXCLUDED.health';
+        if ($identityTracking) {
+            $epochStatement = $this->pdo->prepare(
+                'SELECT storage_identity_epoch FROM servers WHERE id = :server_id'
+            );
+            $epochStatement->execute(['server_id' => $server['id']]);
+            $parameters['agent_epoch'] = (int) $epochStatement->fetchColumn();
+            $columns .= ', agent_epoch';
+            $values .= ', :agent_epoch';
+            $updates .= ', agent_epoch = EXCLUDED.agent_epoch';
+        }
+        $this->pdo->prepare(
+            'INSERT INTO storage_health_current (' . $columns . ')
+             VALUES (' . $values . ')
+             ON CONFLICT (server_id) DO UPDATE SET ' . $updates
+        )->execute($parameters);
 
         $fresh = StorageHealthFreshness::isFresh(
             $envelope->sampleTime,
@@ -209,14 +230,21 @@ final class StorageHealthProcessor
              FOR UPDATE"
         );
         $active->execute(['server_id' => $server['id']]);
-        $overallUsable = in_array($health['status'] ?? null, ['ok', 'degraded', 'failed'], true);
+        $arraySubsystemUsable = $this->subsystemUsable($health, 'array');
+        $deviceSubsystemUsable = $this->subsystemUsable($health, 'device');
         foreach ($active->fetchAll() as $alert) {
-            if (!$fresh || !$overallUsable) {
+            if (!$fresh) {
                 continue;
             }
             $subject = (string) $alert['subject'];
             $item = $observed[$subject] ?? null;
             if ($item === null || $item['health'] !== 'healthy') {
+                continue;
+            }
+            if (
+                ($item['target'] === 'array' && !$arraySubsystemUsable)
+                || ($item['target'] === 'device' && !$deviceSubsystemUsable)
+            ) {
                 continue;
             }
             $this->pdo->prepare(
@@ -246,6 +274,56 @@ final class StorageHealthProcessor
                 $envelope
             );
         }
+    }
+
+    /**
+     * A recovery decision is only reliable when the target subsystem itself
+     * reported complete telemetry, regardless of the aggregate health status.
+     *
+     * @param array<string, mixed> $health
+     */
+    private function subsystemUsable(array $health, string $target): bool
+    {
+        if ($target === 'array') {
+            $md = $health['md_raid'] ?? null;
+            if (!is_array($md) || !in_array($md['status'] ?? null, ['ok', 'degraded', 'failed'], true)) {
+                return false;
+            }
+            $arrays = $md['arrays'] ?? null;
+            if (!is_array($arrays)) {
+                return false;
+            }
+            foreach ($arrays as $array) {
+                if (
+                    !is_array($array)
+                    || !in_array($array['health'] ?? null, ['healthy', 'degraded', 'failed'], true)
+                ) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if ($target === 'device') {
+            $smart = $health['smart'] ?? null;
+            if (!is_array($smart) || !in_array($smart['status'] ?? null, ['ok', 'degraded', 'failed'], true)) {
+                return false;
+            }
+            $devices = $smart['devices'] ?? null;
+            if (!is_array($devices)) {
+                return false;
+            }
+            foreach ($devices as $device) {
+                if (
+                    !is_array($device)
+                    || !in_array($device['status'] ?? null, ['healthy', 'degraded', 'failed'], true)
+                ) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        return false;
     }
 
     /** @return array<string, mixed>|null */

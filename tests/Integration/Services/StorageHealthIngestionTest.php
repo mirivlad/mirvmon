@@ -522,6 +522,187 @@ final class StorageHealthIngestionTest extends TestCase
         )->fetchColumn());
     }
 
+    public function testOutOfOrderIdentityReportDoesNotOverwriteCapabilities(): void
+    {
+        $healthy = $this->health(
+            'ok',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'healthy')]
+        );
+        $newer = new MetricsEnvelope(
+            2,
+            '60000000-0000-4000-8000-000000000110',
+            new DateTimeImmutable($this->sampleTime(-60)),
+            $this->token,
+            [],
+            [],
+            null,
+            '0.12.0',
+            'Debian 13',
+            'linux-amd64',
+            ['self_update_v1', 'storage_health_v1'],
+            [],
+            $healthy
+        );
+        $this->ingestion->ingest($newer);
+        $epochBefore = (int) self::$pdo?->query(
+            'SELECT storage_identity_epoch FROM servers WHERE id = ' . $this->serverId
+        )->fetchColumn();
+        self::assertSame(
+            ['0.12.0', ['self_update_v1', 'storage_health_v1']],
+            (function (): array {
+                $row = self::$pdo?->query(
+                    'SELECT agent_version, agent_capabilities
+                     FROM servers WHERE id = ' . $this->serverId
+                )->fetch(PDO::FETCH_NUM);
+                return [(string) $row[0], json_decode((string) $row[1], true, 512, JSON_THROW_ON_ERROR)];
+            })()
+        );
+
+        $older = $this->envelope(
+            '60000000-0000-4000-8000-000000000111',
+            $this->sampleTime(-300),
+            $this->health(
+                'failed',
+                [$this->arrayItem('md0', 'healthy')],
+                [$this->deviceItem('sda', 'failed', 'smart_status_failed')]
+            )
+        );
+        $this->ingestion->ingest($older);
+        self::assertSame(
+            $epochBefore,
+            (int) self::$pdo?->query(
+                'SELECT storage_identity_epoch FROM servers WHERE id = ' . $this->serverId
+            )->fetchColumn()
+        );
+        $serverRow = self::$pdo?->query(
+            'SELECT agent_version, agent_capabilities
+             FROM servers WHERE id = ' . $this->serverId
+        )->fetch(PDO::FETCH_NUM);
+        self::assertSame('0.12.0', (string) $serverRow[0]);
+        self::assertSame(
+            ['self_update_v1', 'storage_health_v1'],
+            json_decode((string) $serverRow[1], true, 512, JSON_THROW_ON_ERROR)
+        );
+        // The delayed envelope still keeps its history sample but cannot
+        // regress the newer current state or open alerts.
+        self::assertSame(0, $this->tableCount('alerts'));
+        self::assertSame('ok', (string) self::$pdo?->query(
+            "SELECT health->>'status' FROM storage_health_current WHERE server_id = " . $this->serverId
+        )->fetchColumn());
+        self::assertSame(1, $this->tableCount('storage_health_current'));
+        self::assertSame(2, $this->tableCount('storage_health_samples'));
+    }
+
+    public function testSubsystemCompletenessIsEvaluatedIndependently(): void
+    {
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000180',
+            $this->sampleTime(-60),
+            $this->health(
+                'degraded',
+                [$this->arrayItem('md0', 'degraded')],
+                [$this->deviceItem('sda', 'degraded', 'smart_attributes_warning')]
+            )
+        ));
+        $partialArray = $this->health(
+            'partial',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'healthy')]
+        );
+        $partialArray['md_raid']['status'] = 'partial';
+        $partialArray['md_raid']['reason'] = 'limit_reached';
+        $partialArray['smart']['status'] = 'ok';
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000181',
+            $this->sampleTime(-30),
+            $partialArray
+        ));
+        self::assertSame(
+            ['array:md0' => 'false', 'device:sda' => 'true'],
+            self::$pdo?->query(
+                "SELECT subject, resolved::text
+                 FROM alerts
+                 WHERE kind = 'storage'
+                 ORDER BY subject"
+            )->fetchAll(PDO::FETCH_KEY_PAIR)
+        );
+
+        $partialSmart = $this->health(
+            'partial',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'healthy'), $this->deviceItem('sdb', 'unknown', 'budget_exhausted')]
+        );
+        $partialSmart['md_raid']['status'] = 'ok';
+        $partialSmart['smart']['status'] = 'partial';
+        $partialSmart['smart']['reason'] = 'budget_exhausted';
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000182',
+            $this->sampleTime(-10),
+            $partialSmart
+        ));
+        self::assertSame('true', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'array:md0'"
+        )->fetchColumn());
+    }
+
+    public function testPartialSmartWithDegradedRaidDoesNotRecover(): void
+    {
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000190',
+            $this->sampleTime(-60),
+            $this->health(
+                'degraded',
+                [$this->arrayItem('md0', 'healthy')],
+                [$this->deviceItem('sda', 'degraded', 'smart_attributes_warning')]
+            )
+        ));
+        self::assertSame('false', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:sda'"
+        )->fetchColumn());
+        $report = $this->health(
+            'degraded',
+            [$this->arrayItem('md0', 'degraded', [
+                'devices_total' => 2,
+                'devices_active' => 1,
+                'devices_failed' => 1,
+            ])],
+            [
+                $this->deviceItem('sda', 'healthy'),
+                $this->deviceItem('sdb', 'unknown', 'budget_exhausted'),
+            ]
+        );
+        $report['smart']['status'] = 'partial';
+        $report['smart']['reason'] = 'budget_exhausted';
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000191',
+            $this->sampleTime(-10),
+            $report
+        ));
+        self::assertSame('false', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:sda'"
+        )->fetchColumn());
+
+        $complete = $this->health(
+            'degraded',
+            [$this->arrayItem('md0', 'degraded', [
+                'devices_total' => 2,
+                'devices_active' => 1,
+                'devices_failed' => 1,
+            ])],
+            [$this->deviceItem('sda', 'healthy'), $this->deviceItem('sdb', 'healthy')]
+        );
+        $complete['smart']['status'] = 'ok';
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000192',
+            $this->sampleTime(-5),
+            $complete
+        ));
+        self::assertSame('true', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:sda'"
+        )->fetchColumn());
+    }
+
     public function testStableIdentityTracksRenameReplacementAndDisappearance(): void
     {
         $diskA = str_repeat('a', 32);
