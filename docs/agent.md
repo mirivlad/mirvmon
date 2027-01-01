@@ -168,6 +168,7 @@ sudo -u mirvmon-agent \
 | `collect_process_commands` | передавать command line процессов |
 | `enabled` | локальное включение агента |
 | `monitor_services` | список контролируемых сервисов |
+| `storage_poll_interval_seconds` | период опроса RAID/SMART, 60–86400 секунд; по умолчанию 300 |
 | `queue_limit` | размер очереди, 1–10000; по умолчанию 1000 |
 
 Не публикуйте `token` в issue, чатах и логах. Для показа конфигурации безопаснее
@@ -179,8 +180,9 @@ sudo sed -E \
   /etc/mirvmon-agent/config.json
 ```
 
-Remote config может менять `enabled`, `interval_seconds`, `monitor_services` и
-передавать строго типизированную команду self-update.
+Remote config может менять `enabled`, `interval_seconds`, `monitor_services`,
+`storage_poll_interval_seconds` и передавать строго типизированную команду
+self-update.
 
 Агент объявляет capability `service_activation_v1` и передаёт в
 `services[].systemd` метаданные активации systemd (`Type`, `Result`,
@@ -202,6 +204,18 @@ Remote config может менять `enabled`, `interval_seconds`, `monitor_se
 envelope и используют ту же durable delivery queue. Первая версия remote probe
 проверяет только transport/HTTP reachability и не получает auth secrets,
 custom headers или разрешение self-signed TLS.
+
+## RAID и SMART
+
+Агент объявляет capability `storage_health_v1`. Сервер возвращает remote-флаг
+`storage_health_v1: true` и `storage_poll_interval_seconds` только после того,
+как увидел capability и применил миграцию 042; до этого поле `storage_health`
+не отправляется, чтобы не ломать старый сервер. Linux-агент читает
+`/proc/mdstat`, перечисляет устройства через `/sys/block` и при наличии
+необязательного `smartctl` получает JSON `-j -H -A -i` с ограничением тайм-аута.
+Windows-агент сообщает явный `unsupported`. Отсутствие поддержки или доступа
+не считается исправным состоянием. Подробности формата, статусов, оповещений
+и ограничений — в [Мониторинге RAID и SMART](storage-health.md).
 
 ## `health.json`
 

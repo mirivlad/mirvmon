@@ -125,6 +125,45 @@ final class MetricsController
     }
 
     /** @param array<string, string> $args */
+    public function getStorageHealth(
+        Request $request,
+        Response $response,
+        array $args
+    ): Response {
+        $serverId = $this->serverId($args);
+        if ($serverId === null) {
+            return $this->jsonError($response, 400, 'invalid_server_id');
+        }
+        $query = $request->getQueryParams();
+        $period = is_string($query['period'] ?? null) ? $query['period'] : '24h';
+        $intervals = [
+            '1h' => '-1 hour',
+            '6h' => '-6 hours',
+            '24h' => '-24 hours',
+            '7d' => '-7 days',
+            '30d' => '-30 days',
+        ];
+        if (!isset($intervals[$period])) {
+            return $this->jsonError($response, 422, 'invalid_period');
+        }
+        $service = new \App\Services\StorageHealthService($this->pdo);
+        $current = $service->current($serverId);
+        if ($current === null) {
+            return $this->jsonError($response, 404, 'server_not_found');
+        }
+        $end = new DateTimeImmutable();
+        $start = $end->modify($intervals[$period]);
+
+        return $this->json($response, [
+            'current' => $current,
+            'history' => [
+                'period' => $period,
+                ...$service->history($serverId, $start, $end, 25),
+            ],
+        ]);
+    }
+
+    /** @param array<string, string> $args */
     public function getProcesses(
         Request $request,
         Response $response,

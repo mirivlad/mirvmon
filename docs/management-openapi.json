@@ -2196,6 +2196,11 @@
                                         "minimum": 10,
                                         "maximum": 86400
                                     },
+                                    "storage_poll_interval_seconds": {
+                                        "type": "integer",
+                                        "minimum": 60,
+                                        "maximum": 86400
+                                    },
                                     "enabled": {
                                         "type": "boolean"
                                     },
@@ -3080,6 +3085,135 @@
                         "schema": {
                             "type": "string",
                             "maxLength": 255
+                        }
+                    }
+                ]
+            }
+        },
+        "/servers/{id}/storage-health": {
+            "get": {
+                "operationId": "get_storage_health",
+                "summary": "get storage health",
+                "x-mcp-tool": "get_storage_health",
+                "x-required-scope": "diagnostics:read",
+                "security": [
+                    {
+                        "managementBearer": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation result",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "additionalProperties": true
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "$ref": "#/components/responses/Error"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Error"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Error"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/Error"
+                    },
+                    "409": {
+                        "$ref": "#/components/responses/Error"
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/Error"
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    }
+                ]
+            }
+        },
+        "/servers/{id}/storage-health/history": {
+            "get": {
+                "operationId": "get_storage_health_history",
+                "summary": "get storage health history",
+                "x-mcp-tool": "get_storage_health_history",
+                "x-required-scope": "diagnostics:read",
+                "security": [
+                    {
+                        "managementBearer": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation result",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "additionalProperties": true
+                                }
+                            }
+                        }
+                    },
+                    "400": {
+                        "$ref": "#/components/responses/Error"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Error"
+                    },
+                    "403": {
+                        "$ref": "#/components/responses/Error"
+                    },
+                    "404": {
+                        "$ref": "#/components/responses/Error"
+                    },
+                    "409": {
+                        "$ref": "#/components/responses/Error"
+                    },
+                    "429": {
+                        "$ref": "#/components/responses/Error"
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    {
+                        "name": "period",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "pattern": "^(1h|6h|24h|7d|30d)$"
+                        }
+                    },
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "required": false,
+                        "schema": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 100
                         }
                     }
                 ]

@@ -60,10 +60,14 @@ Protocol v2 envelope должен содержать:
 - `agent_version` и `os_version` — версии агента и ОС, если агент их знает;
 - `agent_artifact` — allowlisted build key, а `agent_capabilities` — bounded
   список возможностей; `v0.4.3+` сообщает `self_update_v1`;
-- `metrics` — от 1 до 100 конечных чисел с именами
-  `^[a-z][a-z0-9_]{0,99}$`;
+- `metrics` — до 100 конечных чисел с именами
+  `^[a-z][a-z0-9_]{0,99}$`; пустой объект допустим только вместе с
+  `probe_results` или `storage_health`;
 - optional `process_snapshot` не более 64 KiB, до 20 процессов в каждом top;
-- optional `services` — до 500 изменившихся состояний.
+- optional `services` — до 500 изменившихся состояний;
+- optional `storage_health` — bounded RAID/SMART снимок до 32 KiB (до 64
+  массивов и 64 накопителей), с явными `unsupported`, `no_access`, `unknown`,
+  `degraded` и `failed` статусами; старые агенты его не отправляют.
 
 Повторная доставка одного sample не создаёт повторных rows, alerts или
 notifications. Запоздалый допустимый sample записывается в историю, но не
@@ -318,14 +322,16 @@ Operational UI live refresh:
 
 ## Хранение данных
 
-- `metric_samples` и `process_snapshots` — Timescale hypertables;
+- `metric_samples`, `process_snapshots` и `storage_health_samples` — Timescale
+  hypertables;
+- `storage_health_current` — компактный последний RAID/SMART снимок сервера;
 - `website_check_samples` хранит raw историю HTTP(S)-проверок;
 - `website_state` и `website_endpoint_state` являются компактными current read models;
 - `observations` хранит отдельный lifecycle проактивных аномалий/прогнозов и operator feedback;
 - website raw history хранится 30 дней, агрегированная история — не менее 365 дней;
 - `current_metric_values` — компактная последняя точка каждой server/metric
   пары для dashboard и detail summary;
-- raw/process retention — 60 дней;
+- raw/process/storage retention — 60 дней;
 - hourly aggregate retention — 730 дней;
 - daily aggregate хранит долгосрочные trends;
 - columnstore policy применяется к закрытым chunks;

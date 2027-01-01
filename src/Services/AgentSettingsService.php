@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Repositories\ServerRepository;
+use App\Repositories\StorageHealthRepository;
 use InvalidArgumentException;
 use PDO;
 use Throwable;
@@ -16,9 +17,18 @@ final class AgentSettingsService
     }
 
     /** @param list<string> $services */
-    public function save(int $id, int $interval, array $services, bool $enabled, ?bool $probeEnabled = null): void
-    {
-        if ($interval < 10 || $interval > 86400 || !array_is_list($services) || count($services) > 500) {
+    public function save(
+        int $id,
+        int $interval,
+        array $services,
+        bool $enabled,
+        ?bool $probeEnabled = null,
+        ?int $storageInterval = null
+    ): void {
+        if (
+            $interval < 10 || $interval > 86400 || !array_is_list($services) || count($services) > 500
+            || ($storageInterval !== null && ($storageInterval < 60 || $storageInterval > 86400))
+        ) {
             throw new InvalidArgumentException('Invalid agent configuration.');
         }
         foreach ($services as $service) {
@@ -36,13 +46,37 @@ final class AgentSettingsService
             if ($lock->fetchColumn() === false) {
                 throw new InvalidArgumentException('Server not found.');
             }
-            $stmt = $this->pdo->prepare(
-                'INSERT INTO agent_configs (server_id,interval_seconds,monitor_services,enabled)
-                 VALUES (:id,:interval,CAST(:services AS jsonb),:enabled)
-                 ON CONFLICT (server_id) DO UPDATE SET interval_seconds=EXCLUDED.interval_seconds,
-                    monitor_services=EXCLUDED.monitor_services,enabled=EXCLUDED.enabled,updated_at=CURRENT_TIMESTAMP'
-            );
-            $stmt->execute(['id'=>$id,'interval'=>$interval,'services'=>json_encode(array_values(array_unique($services)),JSON_THROW_ON_ERROR),'enabled'=>$enabled ? 1 : 0]);
+            $storageColumn = StorageHealthRepository::agentConfigColumnAvailable($this->pdo);
+            $parameters = [
+                'id' => $id,
+                'interval' => $interval,
+                'services' => json_encode(array_values(array_unique($services)), JSON_THROW_ON_ERROR),
+                'enabled' => $enabled ? 1 : 0,
+            ];
+            if ($storageColumn && $storageInterval !== null) {
+                $stmt = $this->pdo->prepare(
+                    'INSERT INTO agent_configs (
+                        server_id, interval_seconds, monitor_services, enabled, storage_poll_interval_seconds
+                     ) VALUES (
+                        :id, :interval, CAST(:services AS jsonb), :enabled, :storage_interval
+                     )
+                     ON CONFLICT (server_id) DO UPDATE SET
+                        interval_seconds = EXCLUDED.interval_seconds,
+                        monitor_services = EXCLUDED.monitor_services,
+                        enabled = EXCLUDED.enabled,
+                        storage_poll_interval_seconds = EXCLUDED.storage_poll_interval_seconds,
+                        updated_at = CURRENT_TIMESTAMP'
+                );
+                $parameters['storage_interval'] = $storageInterval;
+            } else {
+                $stmt = $this->pdo->prepare(
+                    'INSERT INTO agent_configs (server_id,interval_seconds,monitor_services,enabled)
+                     VALUES (:id,:interval,CAST(:services AS jsonb),:enabled)
+                     ON CONFLICT (server_id) DO UPDATE SET interval_seconds=EXCLUDED.interval_seconds,
+                        monitor_services=EXCLUDED.monitor_services,enabled=EXCLUDED.enabled,updated_at=CURRENT_TIMESTAMP'
+                );
+            }
+            $stmt->execute($parameters);
             if ($probeEnabled !== null) {
                 $this->pdo->prepare('UPDATE agent_configs SET website_probe_enabled=:enabled WHERE server_id=:id')
                     ->execute(['id'=>$id,'enabled'=>$probeEnabled ? 1 : 0]);
@@ -105,10 +139,13 @@ final class AgentSettingsService
         }
     }
 
-    /** @return array{interval_seconds:int,enabled:bool,website_probe_enabled:bool,monitor_services:list<string>} */
+    /** @return array{interval_seconds:int,enabled:bool,website_probe_enabled:bool,storage_poll_interval_seconds:int,monitor_services:list<string>} */
     public function get(int $id): array
     {
-        $stmt = $this->pdo->prepare('SELECT interval_seconds,enabled,website_probe_enabled FROM agent_configs WHERE server_id=:id');
+        $storageColumn = StorageHealthRepository::agentConfigColumnAvailable($this->pdo);
+        $select = 'interval_seconds,enabled,website_probe_enabled'
+            . ($storageColumn ? ',storage_poll_interval_seconds' : '');
+        $stmt = $this->pdo->prepare('SELECT ' . $select . ' FROM agent_configs WHERE server_id=:id');
         $stmt->execute(['id'=>$id]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         $row = is_array($row) ? $row : [];
@@ -116,6 +153,7 @@ final class AgentSettingsService
             'interval_seconds'=>(int)($row['interval_seconds'] ?? 60),
             'enabled'=>in_array($row['enabled'] ?? true,[true,1,'1','t','true'],true),
             'website_probe_enabled'=>in_array($row['website_probe_enabled'] ?? false,[true,1,'1','t','true'],true),
+            'storage_poll_interval_seconds'=>(int)($row['storage_poll_interval_seconds'] ?? 300),
             'monitor_services'=>(new ServerRepository($this->pdo))->monitoredServices($id),
         ];
     }

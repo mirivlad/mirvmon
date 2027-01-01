@@ -119,7 +119,7 @@
                 </div>
                 <div class="small mt-1">
                     <span class="badge bg-light text-dark border me-1">{{ t('incidents.kind.' ~ issue.kind) }}</span>
-                    <code>{{ issue.subject_name|replace({'_': ' '}) }}</code>
+                    <code>{{ issue.kind == 'storage' ? issue.subject_name|replace({'array:': 'RAID ', 'device:': ''}) : issue.subject_name|replace({'_': ' '}) }}</code>
                     {% if issue.created_at %}
                     <span class="text-muted ms-1">· {{ issue.created_at|date('d.m.Y H:i') }}</span>
                     {% endif %}

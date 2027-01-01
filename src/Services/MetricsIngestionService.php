@@ -18,6 +18,7 @@ use Throwable;
 final class MetricsIngestionService
 {
     private readonly ServiceStateClassifier $serviceClassifier;
+    private readonly StorageHealthProcessor $storageHealth;
     private ?bool $serviceMetadataColumnsAvailable = null;
 
     public function __construct(
@@ -28,8 +29,11 @@ final class MetricsIngestionService
         private readonly AgentVersionService $agentVersions,
         private readonly ?WebsiteProbeResultService $websiteProbes = null,
         ?ServiceStateClassifier $serviceClassifier = null,
+        ?StorageHealthProcessor $storageHealth = null,
     ) {
         $this->serviceClassifier = $serviceClassifier ?? new ServiceStateClassifier();
+        $this->storageHealth = $storageHealth
+            ?? new StorageHealthProcessor($this->pdo, $this->outbox);
     }
 
     public function ingest(MetricsEnvelope $envelope): MetricsIngestionResult
@@ -60,6 +64,7 @@ final class MetricsIngestionService
                 );
                 $this->updateServices($server, $envelope);
             }
+            $this->storageHealth->process($server, $envelope);
             $this->updateServerAndToken($server['id'], $envelope);
             $this->websiteProbes?->ingest($server['id'], $envelope);
             $this->outbox->flushMaintenanceDeferralsForServer($server['id']);

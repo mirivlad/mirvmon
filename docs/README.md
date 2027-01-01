@@ -13,6 +13,7 @@
 - [OpenAPI 3.1](management-openapi.json) — машинно-читаемые схемы REST-запросов;
 - [Агент](agent.md) — команды, пути, конфигурация, `health.json`, proxy, self-update;
 - [Мониторинг служб](services.md) — systemd activation, ожидание активации, совместимость агентов;
+- [Мониторинг RAID и SMART](storage-health.md) — состояния массивов/накопителей, история, оповещения и API;
 - [Troubleshooting](troubleshooting.md) — пошаговая диагностика server/agent/DNS/TLS/auth;
 - [FAQ](faq.md) — короткие ответы на частые вопросы;
 - [Use cases](use-cases.md) — типовые сценарии применения;

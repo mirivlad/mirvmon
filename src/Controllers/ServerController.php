@@ -8,6 +8,7 @@ use App\I18n\Translator;
 use App\I18n\TwigTranslation;
 use App\Repositories\MetricRepository;
 use App\Repositories\ServerRepository;
+use App\Repositories\StorageHealthRepository;
 use App\Services\AgentCredentialIssuer;
 use App\Services\AgentUpdateService;
 use App\Services\DashboardMetricService;
@@ -197,13 +198,8 @@ final class ServerController
         $agentToken = $this->pdo->prepare('SELECT token_generation FROM agent_tokens WHERE server_id = :server_id');
         $agentToken->execute(['server_id' => $serverId]);
         $tokenGeneration = $agentToken->fetchColumn();
-        $probeConfig = $this->pdo->prepare(
-            'SELECT website_probe_enabled FROM agent_configs WHERE server_id = :server_id'
-        );
-        $probeConfig->execute(['server_id' => $serverId]);
-        $probeEnabled = $probeConfig->fetchColumn();
-        $server['website_probe_enabled'] = $probeEnabled === true
-            || $probeEnabled === 1 || $probeEnabled === '1' || $probeEnabled === 't';
+        $agentSettings = (new \App\Services\AgentSettingsService($this->pdo))->get($serverId);
+        $server['website_probe_enabled'] = $agentSettings['website_probe_enabled'];
         $serverRepository = new ServerRepository($this->pdo);
         $metricRepository = new MetricRepository($this->pdo);
 
@@ -220,6 +216,7 @@ final class ServerController
             'existing_thresholds' => $serverRepository->thresholds($serverId),
             'all_services' => $serverRepository->services($serverId),
             'monitor_services' => $serverRepository->monitoredServices($serverId),
+            'storage_poll_interval_seconds' => $agentSettings['storage_poll_interval_seconds'],
         ]);
     }
 
@@ -239,6 +236,17 @@ final class ServerController
             ['options' => ['min_range' => 0, 'max_range' => 86400]]
         );
         $displayWidgets = $body['display_widgets'] ?? [];
+        $storageInterval = null;
+        if (array_key_exists('storage_poll_interval_seconds', $body)) {
+            $storageInterval = filter_var(
+                $body['storage_poll_interval_seconds'],
+                FILTER_VALIDATE_INT,
+                ['options' => ['min_range' => 60, 'max_range' => 86400]]
+            );
+            if ($storageInterval === false) {
+                return $this->redirect($response, '/servers/' . $serverId . '/edit');
+            }
+        }
         if ($name === '' || strlen($name) > 100 || $timeout === false || !is_array($displayWidgets)) {
             return $this->redirect($response, '/servers/' . $serverId . '/edit');
         }
@@ -290,6 +298,20 @@ final class ServerController
             ]);
             if (!$probeEnabled) {
                 $this->detachWebsiteProbeAssignments($serverId);
+            }
+            if (
+                $storageInterval !== null
+                && StorageHealthRepository::agentConfigColumnAvailable($this->pdo)
+            ) {
+                $this->pdo->prepare(
+                    'UPDATE agent_configs
+                     SET storage_poll_interval_seconds = :interval,
+                         updated_at = CURRENT_TIMESTAMP
+                     WHERE server_id = :server_id'
+                )->execute([
+                    'server_id' => $serverId,
+                    'interval' => $storageInterval,
+                ]);
             }
             $this->commitTransaction($ownsTransaction, 'server_update');
         } catch (Throwable) {

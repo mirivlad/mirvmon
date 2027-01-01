@@ -119,7 +119,7 @@ final class AlertController
         }
 
         $kind = $query['kind'] ?? null;
-        if (is_string($kind) && in_array($kind, ['metric', 'service', 'offline'], true)) {
+        if (is_string($kind) && in_array($kind, ['metric', 'service', 'offline', 'storage'], true)) {
             $filters['kind'] = $kind;
         }
         $severity = $query['severity'] ?? null;

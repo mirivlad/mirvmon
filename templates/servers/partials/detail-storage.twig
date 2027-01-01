@@ -1,0 +1,204 @@
+{% set storage_badges = {
+    ok: 'success',
+    healthy: 'success',
+    degraded: 'warning',
+    failed: 'danger',
+    partial: 'warning',
+    no_access: 'warning',
+    unknown: 'secondary',
+    unsupported: 'secondary',
+    not_present: 'secondary',
+    active: 'success',
+    inactive: 'danger',
+    idle: 'secondary',
+    resync: 'info',
+    recovery: 'warning',
+    reshape: 'info',
+    check: 'info',
+    repair: 'info'
+} %}
+
+<div data-live-fragment="server-storage" data-live-interval-ms="30000">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h2 class="h4 mb-1"><i class="fas fa-hard-drive me-1" aria-hidden="true"></i>{{ t('storage.title') }}</h2>
+            <p class="text-muted mb-0">{{ t('storage.help') }}</p>
+        </div>
+        <div class="btn-group flex-wrap" role="group" aria-label="{{ t('common.period') }}">
+            {% for item, label in {
+                '1h': t('server.period.hour_1'),
+                '6h': t('server.period.hour_6'),
+                '24h': t('server.period.hour_24'),
+                '7d': t('server.period.day_7'),
+                '30d': t('server.period.day_30')
+            } %}
+            <a href="/servers/{{ server.id }}?tab=storage&period={{ item }}" class="btn btn-sm {{ period == item ? 'btn-primary' : 'btn-outline-primary' }}">{{ label }}</a>
+            {% endfor %}
+        </div>
+    </div>
+
+    {% if storage_health %}
+        <div class="card mb-3">
+            <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span class="fw-semibold">{{ t('storage.current.title') }}</span>
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <span class="badge text-bg-{{ storage_badges[storage_health.status]|default('secondary') }}">{{ t('storage.status.' ~ storage_health.status) }}</span>
+                    {% if storage_health.reported %}
+                        <span class="small text-muted">{{ t('storage.current.updated') }}: {{ storage_health.sample_time|date('d.m.Y H:i:s') }}</span>
+                    {% endif %}
+                </div>
+            </div>
+            <div class="card-body">
+                {% if not storage_health.reported %}
+                    <div class="alert alert-{{ storage_health.status == 'unsupported' ? 'secondary' : 'warning' }} mb-0">
+                        <i class="fas fa-circle-info me-1" aria-hidden="true"></i>
+                        {{ t('storage.current.' ~ (storage_health.reason == 'agent_unsupported' ? 'agent_unsupported' : 'awaiting_data')) }}
+                    </div>
+                {% endif %}
+
+                <div class="mb-4">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                        <h3 class="h6 mb-0">{{ t('storage.md.title') }}</h3>
+                        <span class="badge text-bg-{{ storage_badges[storage_health.md_raid.status]|default('secondary') }}">{{ t('storage.status.' ~ storage_health.md_raid.status) }}</span>
+                    </div>
+                    {% if storage_health.md_raid.reason %}
+                        <div class="small text-muted mb-2">{{ t('storage.reason.label') }}: {{ t('storage.reason.' ~ storage_health.md_raid.reason) }}</div>
+                    {% endif %}
+                    {% if storage_health.md_raid.arrays is empty %}
+                        <div class="text-muted small">{{ t('storage.md.empty') }}</div>
+                    {% else %}
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle mb-0">
+                                <thead><tr>
+                                    <th>{{ t('storage.md.array') }}</th>
+                                    <th>{{ t('storage.md.level') }}</th>
+                                    <th>{{ t('storage.md.state') }}</th>
+                                    <th>{{ t('storage.md.devices') }}</th>
+                                    <th>{{ t('storage.md.sync') }}</th>
+                                </tr></thead>
+                                <tbody>
+                                {% for array in storage_health.md_raid.arrays %}
+                                    <tr>
+                                        <td><code>{{ array.name }}</code></td>
+                                        <td>{{ array.level }}</td>
+                                        <td><span class="badge text-bg-{{ storage_badges[array.health]|default('secondary') }}">{{ t('storage.status.' ~ array.health) }}</span></td>
+                                        <td>
+                                            {{ t('storage.md.devices_value', {active: array.devices_active, total: array.devices_total}) }}
+                                            {% if array.devices_failed > 0 %}<span class="text-danger"> · {{ t('storage.md.failed_value', {count: array.devices_failed}) }}</span>{% endif %}
+                                            {% if array.devices_spare > 0 %}<span class="text-muted"> · {{ t('storage.md.spare_value', {count: array.devices_spare}) }}</span>{% endif %}
+                                        </td>
+                                        <td>
+                                            {% if array.sync_action != 'idle' %}
+                                                <span class="badge text-bg-{{ storage_badges[array.sync_action]|default('secondary') }}">{{ t('storage.sync.' ~ array.sync_action) }}</span>
+                                                {% if array.sync_progress is not null %}
+                                                    <div class="progress mt-1" style="height: 6px; min-width: 100px">
+                                                        <div class="progress-bar" role="progressbar" style="width: {{ array.sync_progress }}%"></div>
+                                                    </div>
+                                                    <div class="small text-muted">{{ array.sync_progress|round(1) }}%</div>
+                                                {% endif %}
+                                            {% else %}
+                                                <span class="text-muted">—</span>
+                                            {% endif %}
+                                        </td>
+                                    </tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% endif %}
+                </div>
+
+                <div>
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                        <h3 class="h6 mb-0">{{ t('storage.smart.title') }}</h3>
+                        <span class="badge text-bg-{{ storage_badges[storage_health.smart.status]|default('secondary') }}">{{ t('storage.status.' ~ storage_health.smart.status) }}</span>
+                    </div>
+                    {% if storage_health.smart.reason %}
+                        <div class="small text-muted mb-2">{{ t('storage.reason.label') }}: {{ t('storage.reason.' ~ storage_health.smart.reason) }}</div>
+                    {% endif %}
+                    {% if storage_health.smart.devices is empty %}
+                        <div class="text-muted small">{{ t('storage.smart.empty') }}</div>
+                    {% else %}
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle mb-0">
+                                <thead><tr>
+                                    <th>{{ t('storage.smart.device') }}</th>
+                                    <th>{{ t('storage.smart.kind') }}</th>
+                                    <th>{{ t('storage.smart.model') }}</th>
+                                    <th>{{ t('storage.smart.status') }}</th>
+                                    <th>{{ t('storage.smart.temperature') }}</th>
+                                    <th>{{ t('storage.smart.health') }}</th>
+                                    <th>{{ t('storage.smart.sectors') }}</th>
+                                    <th>{{ t('storage.smart.nvme') }}</th>
+                                </tr></thead>
+                                <tbody>
+                                {% for device in storage_health.smart.devices %}
+                                    <tr>
+                                        <td><code>{{ device.device }}</code>{% if device.reason %}<div class="small text-muted">{{ t('storage.reason.' ~ device.reason) }}</div>{% endif %}</td>
+                                        <td>{{ device.kind }}</td>
+                                        <td class="small">{{ device.model ?: '—' }}</td>
+                                        <td><span class="badge text-bg-{{ storage_badges[device.status]|default('secondary') }}">{{ t('storage.status.' ~ device.status) }}</span></td>
+                                        <td>{% if device.temperature_c is not null %}{{ device.temperature_c }} °C{% else %}—{% endif %}</td>
+                                        <td>{% if device.smart_status_passed is null %}—{% else %}{{ device.smart_status_passed ? t('storage.smart.passed') : t('storage.smart.failed') }}{% endif %}</td>
+                                        <td class="small">
+                                            {{ t('storage.smart.reallocated') }}: {{ device.reallocated_sectors is not null ? device.reallocated_sectors : '—' }}<br>
+                                            {{ t('storage.smart.pending') }}: {{ device.pending_sectors is not null ? device.pending_sectors : '—' }}<br>
+                                            {{ t('storage.smart.uncorrectable') }}: {{ device.uncorrectable_sectors is not null ? device.uncorrectable_sectors : '—' }}
+                                        </td>
+                                        <td class="small">
+                                            {{ t('storage.smart.wear') }}: {{ device.nvme_percentage_used is not null ? device.nvme_percentage_used ~ '%' : '—' }}<br>
+                                            {{ t('storage.smart.media_errors') }}: {{ device.nvme_media_errors is not null ? device.nvme_media_errors : '—' }}<br>
+                                            {{ t('storage.smart.critical_warning') }}: {{ device.nvme_critical_warning is not null ? device.nvme_critical_warning : '—' }}
+                                        </td>
+                                    </tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    {% endif %}
+
+    <div class="card">
+        <div class="card-header bg-white"><h3 class="h6 mb-0"><i class="fas fa-clock-rotate-left me-1" aria-hidden="true"></i>{{ t('storage.history.title') }}</h3></div>
+        <div class="card-body p-0">
+            {% if storage_history.items is empty %}
+                <div class="p-4 text-muted text-center">{{ t('storage.history.empty') }}</div>
+            {% else %}
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead><tr>
+                            <th>{{ t('storage.history.time') }}</th>
+                            <th>{{ t('storage.history.status') }}</th>
+                            <th>{{ t('storage.history.md') }}</th>
+                            <th>{{ t('storage.history.smart') }}</th>
+                        </tr></thead>
+                        <tbody>
+                        {% for item in storage_history.items %}
+                            <tr>
+                                <td class="text-nowrap small">{{ item.sample_time|date('d.m.Y H:i:s') }}</td>
+                                <td><span class="badge text-bg-{{ storage_badges[item.status]|default('secondary') }}">{{ t('storage.status.' ~ item.status) }}</span></td>
+                                <td class="small">
+                                    {{ t('storage.status.' ~ item.md_raid.status) }}{% if item.md_raid.arrays > 0 %} · {{ t('storage.history.arrays', {count: item.md_raid.arrays}) }}{% endif %}
+                                    {% if item.md_raid.degraded is not empty %}<div class="text-danger">{{ item.md_raid.degraded|join(', ') }}</div>{% endif %}
+                                    {% for sync in item.md_raid.syncing %}
+                                        <div class="text-muted">{{ sync.name }}: {{ t('storage.sync.' ~ sync.action) }}{% if sync.progress is not null %} {{ sync.progress|round(1) }}%{% endif %}</div>
+                                    {% endfor %}
+                                </td>
+                                <td class="small">
+                                    {{ t('storage.status.' ~ item.smart.status) }}{% if item.smart.devices > 0 %} · {{ t('storage.history.devices', {count: item.smart.devices}) }}{% endif %}
+                                    {% if item.smart.problems is not empty %}
+                                        <div class="text-warning">{{ item.smart.problems|map(p => p.device ~ ' (' ~ t('storage.status.' ~ p.status) ~ ')')|join(', ') }}</div>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </div>
+    </div>
+</div>

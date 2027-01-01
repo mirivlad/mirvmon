@@ -1,0 +1,306 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Domain\Metrics\MetricsEnvelope;
+use App\Repositories\NotificationOutboxRepository;
+use DateTimeImmutable;
+use JsonException;
+use PDO;
+use RuntimeException;
+
+final class StorageHealthProcessor
+{
+    private ?bool $schemaAvailable = null;
+
+    public function __construct(
+        private readonly PDO $pdo,
+        private readonly NotificationOutboxRepository $outbox
+    ) {
+    }
+
+    /** @param array{id: int, name: string} $server */
+    public function process(array $server, MetricsEnvelope $envelope): void
+    {
+        $health = $envelope->storageHealth;
+        if ($health === null || !$this->schemaAvailable()) {
+            return;
+        }
+        try {
+            $encoded = json_encode($health, JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            throw new RuntimeException('Cannot encode storage health.', 0, $exception);
+        }
+        $sampleTime = $envelope->sampleTime->format('Y-m-d H:i:s.uP');
+
+        $this->pdo->prepare(
+            'INSERT INTO storage_health_samples (sample_time, server_id, sample_id, health)
+             VALUES (:sample_time, :server_id, :sample_id, CAST(:health AS jsonb))'
+        )->execute([
+            'sample_time' => $sampleTime,
+            'server_id' => $server['id'],
+            'sample_id' => $envelope->sampleId,
+            'health' => $encoded,
+        ]);
+
+        $current = $this->pdo->prepare(
+            'SELECT sample_time, sample_id
+             FROM storage_health_current
+             WHERE server_id = :server_id
+             FOR UPDATE'
+        );
+        $current->execute(['server_id' => $server['id']]);
+        $existing = $current->fetch();
+        if (is_array($existing) && !$this->isNewer($envelope, $existing)) {
+            return;
+        }
+
+        $this->pdo->prepare(
+            'INSERT INTO storage_health_current (server_id, sample_time, sample_id, health)
+             VALUES (:server_id, :sample_time, :sample_id, CAST(:health AS jsonb))
+             ON CONFLICT (server_id) DO UPDATE SET
+                sample_time = EXCLUDED.sample_time,
+                sample_id = EXCLUDED.sample_id,
+                health = EXCLUDED.health'
+        )->execute([
+            'server_id' => $server['id'],
+            'sample_time' => $sampleTime,
+            'sample_id' => $envelope->sampleId,
+            'health' => $encoded,
+        ]);
+
+        $this->evaluateAlerts($server, $envelope, $health);
+    }
+
+    /** @param array<string, mixed> $existing */
+    private function isNewer(MetricsEnvelope $envelope, array $existing): bool
+    {
+        $existingTime = new DateTimeImmutable((string) $existing['sample_time']);
+        if ($envelope->sampleTime > $existingTime) {
+            return true;
+        }
+        if ($envelope->sampleTime < $existingTime) {
+            return false;
+        }
+
+        return strcmp($envelope->sampleId, (string) $existing['sample_id']) > 0;
+    }
+
+    /**
+     * @param array{id: int, name: string} $server
+     * @param array<string, mixed> $health
+     */
+    private function evaluateAlerts(array $server, MetricsEnvelope $envelope, array $health): void
+    {
+        $observed = [];
+        foreach ($health['md_raid']['arrays'] ?? [] as $array) {
+            if (!is_array($array)) {
+                continue;
+            }
+            $observed[$this->subjectKey('array', (string) $array['name'])] = [
+                'target' => 'array',
+                'name' => (string) $array['name'],
+                'health' => (string) $array['health'],
+                'reason' => '',
+                'details' => $array,
+            ];
+        }
+        foreach ($health['smart']['devices'] ?? [] as $device) {
+            if (!is_array($device)) {
+                continue;
+            }
+            $observed[$this->subjectKey('device', (string) $device['device'])] = [
+                'target' => 'device',
+                'name' => (string) $device['device'],
+                'health' => (string) $device['status'],
+                'reason' => (string) $device['reason'],
+                'details' => $device,
+            ];
+        }
+
+        foreach ($observed as $subject => $item) {
+            $bad = $item['health'] === 'degraded' || $item['health'] === 'failed';
+            if (!$bad) {
+                continue;
+            }
+            $severity = $item['health'] === 'failed' ? 'critical' : 'warning';
+            $active = $this->activeAlert($server['id'], $subject);
+            $details = json_encode([
+                'target' => $item['target'],
+                'name' => $item['name'],
+                'health' => $item['health'],
+                'reason' => $item['reason'],
+                'item' => $item['details'],
+            ], JSON_THROW_ON_ERROR);
+            if ($active === null) {
+                $insert = $this->pdo->prepare(
+                    "INSERT INTO alerts (
+                        server_id, kind, subject, severity, details
+                     ) VALUES (
+                        :server_id, 'storage', :subject, :severity, CAST(:details AS jsonb)
+                     ) RETURNING id"
+                );
+                $insert->execute([
+                    'server_id' => $server['id'],
+                    'subject' => $subject,
+                    'severity' => $severity,
+                    'details' => $details,
+                ]);
+                $alertId = (int) $insert->fetchColumn();
+                $this->enqueue(
+                    $server,
+                    $alertId,
+                    'storage_triggered',
+                    'triggered',
+                    $item,
+                    $severity,
+                    $envelope
+                );
+                continue;
+            }
+            $previous = (string) $active['severity'];
+            $this->pdo->prepare(
+                'UPDATE alerts SET severity = :severity, details = CAST(:details AS jsonb)
+                 WHERE id = :id'
+            )->execute([
+                'severity' => $severity,
+                'details' => $details,
+                'id' => (int) $active['id'],
+            ]);
+            if ($previous === 'warning' && $severity === 'critical') {
+                $this->enqueue(
+                    $server,
+                    (int) $active['id'],
+                    'storage_escalated',
+                    'escalated',
+                    $item,
+                    $severity,
+                    $envelope
+                );
+            }
+        }
+
+        $active = $this->pdo->prepare(
+            "SELECT id, subject, severity
+             FROM alerts
+             WHERE server_id = :server_id
+               AND kind = 'storage'
+               AND resolved = FALSE
+             FOR UPDATE"
+        );
+        $active->execute(['server_id' => $server['id']]);
+        foreach ($active->fetchAll() as $alert) {
+            $subject = (string) $alert['subject'];
+            $item = $observed[$subject] ?? null;
+            if ($item === null || $item['health'] !== 'healthy') {
+                continue;
+            }
+            $this->pdo->prepare(
+                "UPDATE alerts
+                 SET resolved = TRUE,
+                     resolved_at = CURRENT_TIMESTAMP,
+                     resolution_reason = 'confirmed_recovery',
+                     details = CAST(:details AS jsonb)
+                 WHERE id = :id"
+            )->execute([
+                'id' => (int) $alert['id'],
+                'details' => json_encode([
+                    'target' => $item['target'],
+                    'name' => $item['name'],
+                    'health' => 'healthy',
+                    'reason' => '',
+                ], JSON_THROW_ON_ERROR),
+            ]);
+            $this->enqueue(
+                $server,
+                (int) $alert['id'],
+                'storage_recovered',
+                'recovered',
+                $item,
+                (string) $alert['severity'],
+                $envelope
+            );
+        }
+    }
+
+    /** @return array<string, mixed>|null */
+    private function activeAlert(int $serverId, string $subject): ?array
+    {
+        $statement = $this->pdo->prepare(
+            "SELECT id, severity
+             FROM alerts
+             WHERE server_id = :server_id
+               AND kind = 'storage'
+               AND subject = :subject
+               AND resolved = FALSE
+             FOR UPDATE"
+        );
+        $statement->execute(['server_id' => $serverId, 'subject' => $subject]);
+        $alert = $statement->fetch();
+
+        return is_array($alert) ? $alert : null;
+    }
+
+    /**
+     * @param array{id: int, name: string} $server
+     * @param array{target: string, name: string, health: string, reason: string, details: array<string, mixed>} $item
+     */
+    private function enqueue(
+        array $server,
+        int $alertId,
+        string $eventType,
+        string $event,
+        array $item,
+        string $severity,
+        MetricsEnvelope $envelope
+    ): void {
+        $payload = [
+            'type' => 'storage',
+            'event' => $event,
+            'server_id' => $server['id'],
+            'server_name' => $server['name'],
+            'subject' => $this->subjectKey($item['target'], $item['name']),
+            'target' => $item['target'],
+            'name' => $item['name'],
+            'health' => $event === 'recovered' ? 'healthy' : $item['health'],
+            'reason' => $event === 'recovered' ? '' : $item['reason'],
+            'severity' => $severity,
+            'details' => $item['details'],
+            'sample_time' => $envelope->sampleTime->format(DATE_ATOM),
+        ];
+        $this->outbox->enqueueConfigured(
+            $server['id'],
+            $alertId,
+            $eventType,
+            $payload,
+            implode(':', [
+                'storage',
+                (string) $server['id'],
+                (string) $alertId,
+                $eventType,
+                $envelope->sampleId,
+            ])
+        );
+    }
+
+    private function subjectKey(string $target, string $name): string
+    {
+        return $target . ':' . $name;
+    }
+
+    private function schemaAvailable(): bool
+    {
+        if ($this->schemaAvailable !== null) {
+            return $this->schemaAvailable;
+        }
+        $statement = $this->pdo->query(
+            "SELECT to_regclass('public.storage_health_current') IS NOT NULL
+                AND to_regclass('public.storage_health_samples') IS NOT NULL"
+        );
+        $this->schemaAvailable = $statement !== false && (bool) $statement->fetchColumn();
+
+        return $this->schemaAvailable;
+    }
+}

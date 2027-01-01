@@ -23,6 +23,7 @@ final class MetricsValidator
         'agent_artifact',
         'agent_capabilities',
         'probe_results',
+        'storage_health',
     ];
     private const SERVICE_FIELDS = [
         'name',
@@ -120,7 +121,11 @@ final class MetricsValidator
 
         $osVersion = $this->osVersion($payload['os_version'] ?? null);
         $probeResults = $this->probeResults($payload['probe_results'] ?? [], $now);
-        $metrics = $this->metrics($payload['metrics'] ?? null, $probeResults !== []);
+        $storageHealth = $this->storageHealth($payload['storage_health'] ?? null);
+        $metrics = $this->metrics(
+            $payload['metrics'] ?? null,
+            $probeResults !== [] || $storageHealth !== null
+        );
         $services = $this->services($payload['services'] ?? []);
         $snapshot = $this->processSnapshot($payload['process_snapshot'] ?? null);
 
@@ -136,7 +141,8 @@ final class MetricsValidator
             $osVersion,
             $agentArtifact,
             $agentCapabilities,
-            $probeResults
+            $probeResults,
+            $storageHealth
         );
     }
 
@@ -217,6 +223,16 @@ final class MetricsValidator
         }
 
         return $value;
+    }
+
+    /** @return array<string, mixed>|null */
+    private function storageHealth(mixed $value): ?array
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        return (new StorageHealthValidator())->validate($value);
     }
 
     /** @return array<string, float> */

@@ -37,6 +37,7 @@ final class SchemaTest extends TestCase
         self::assertFileExists(dirname(__DIR__, 3) . '/migrations/029_public_status_page.sql');
         self::assertFileExists(dirname(__DIR__, 3) . '/migrations/030_observation_assessments.sql');
         self::assertFileExists(dirname(__DIR__, 3) . '/migrations/041_service_activation_metadata.sql');
+        self::assertFileExists(dirname(__DIR__, 3) . '/migrations/042_storage_health.sql');
 
         if (getenv('TEST_DB_HOST') === false) {
             self::markTestSkipped('Set TEST_DB_* to run the TimescaleDB integration suite.');
@@ -206,7 +207,8 @@ final class SchemaTest extends TestCase
                  'metric_samples_daily',
                  'website_check_samples',
                  'website_check_samples_hourly',
-                 'website_check_samples_daily'
+                 'website_check_samples_daily',
+                 'storage_health_samples'
              )
              ORDER BY 1, hypertable_name"
         )->fetchAll(PDO::FETCH_COLUMN);
@@ -215,10 +217,12 @@ final class SchemaTest extends TestCase
             'Columnstore Policy',
             'Columnstore Policy',
             'Columnstore Policy',
+            'Columnstore Policy',
             'Refresh Continuous Aggregate Policy',
             'Refresh Continuous Aggregate Policy',
             'Refresh Continuous Aggregate Policy',
             'Refresh Continuous Aggregate Policy',
+            'Retention Policy',
             'Retention Policy',
             'Retention Policy',
             'Retention Policy',
@@ -233,7 +237,45 @@ final class SchemaTest extends TestCase
         self::assertSame([], $migrator->migrate());
 
         $count = self::$pdo?->query('SELECT count(*) FROM schema_migrations')->fetchColumn();
-        self::assertSame('41', (string) $count);
+        self::assertSame('42', (string) $count);
+    }
+
+    public function testStorageHealthSchemaSupportsCurrentHistoryAndAlerts(): void
+    {
+        $tables = self::$pdo?->query(
+            "SELECT table_name
+             FROM information_schema.tables
+             WHERE table_schema = 'public'
+               AND table_name IN ('storage_health_current', 'storage_health_samples')
+             ORDER BY table_name"
+        )->fetchAll(PDO::FETCH_COLUMN);
+        self::assertSame(['storage_health_current', 'storage_health_samples'], $tables);
+
+        $column = self::$pdo?->query(
+            "SELECT column_default, is_nullable
+             FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'agent_configs'
+               AND column_name = 'storage_poll_interval_seconds'"
+        )->fetch(PDO::FETCH_NUM);
+        self::assertIsArray($column);
+        self::assertSame('300', (string) $column[0]);
+        self::assertSame('NO', $column[1]);
+
+        $hypertable = self::$pdo?->query(
+            "SELECT count(*) FROM timescaledb_information.hypertables
+             WHERE hypertable_name = 'storage_health_samples'"
+        )->fetchColumn();
+        self::assertSame('1', (string) $hypertable);
+
+        $constraint = self::$pdo?->query(
+            "SELECT pg_get_constraintdef(oid)
+             FROM pg_constraint
+             WHERE conrelid = 'alerts'::regclass
+               AND conname = 'alerts_kind_check'"
+        )->fetchColumn();
+        self::assertIsString($constraint);
+        self::assertStringContainsString("'storage'", $constraint);
     }
 
     public function testCentralWebsiteProbeCannotBeDisabled(): void

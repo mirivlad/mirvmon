@@ -238,9 +238,11 @@ type fakeAPI struct {
 	pullErr error
 	sendErr error
 	pulls   int
+	sent    [][]byte
 }
 
-func (api *fakeAPI) Send(context.Context, []byte) (transport.Outcome, error) {
+func (api *fakeAPI) Send(_ context.Context, payload []byte) (transport.Outcome, error) {
+	api.sent = append(api.sent, append([]byte(nil), payload...))
 	return api.outcome, api.sendErr
 }
 
@@ -256,6 +258,8 @@ func (api *fakeAPI) ReportUpdate(context.Context, update.Command, string, string
 type recordingCollector struct {
 	calls                  int
 	serviceMetadataEnabled bool
+	storageCalls           int
+	storageHealth          *protocol.StorageHealth
 }
 
 func (collector *recordingCollector) SetServiceMetadataEnabled(enabled bool) {

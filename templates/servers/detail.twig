@@ -60,6 +60,7 @@
     {% set tabs = {
         overview: ['fa-gauge-high', t('server18.tabs.overview')],
         metrics: ['fa-chart-line', t('server18.tabs.metrics')],
+        storage: ['fa-hard-drive', t('server18.tabs.storage')],
         services: ['fa-gears', t('server18.tabs.services')],
         events: ['fa-clock-rotate-left', t('server18.tabs.events')],
         agent: ['fa-code-branch', t('server18.tabs.agent')]
@@ -78,6 +79,8 @@
     <div data-live-fragment="server-overview" data-live-interval-ms="30000">{% include "servers/partials/detail-overview.twig" %}</div>
 {% elseif active_tab == 'metrics' %}
     {% include "servers/partials/detail-metrics.twig" %}
+{% elseif active_tab == 'storage' %}
+    {% include "servers/partials/detail-storage.twig" %}
 {% elseif active_tab == 'services' %}
     {% include "servers/partials/detail-services.twig" %}
 {% elseif active_tab == 'events' %}

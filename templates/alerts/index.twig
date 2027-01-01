@@ -79,7 +79,7 @@
                 <label class="form-label small mb-1" for="incident-kind">{{ t('incidents.filter.kind') }}</label>
                 <select class="form-select form-select-sm" id="incident-kind" name="kind">
                     <option value="">{{ t('incidents.filter.all_kinds') }}</option>
-                    {% for kind in ['metric', 'service', 'offline'] %}
+                    {% for kind in ['metric', 'service', 'offline', 'storage'] %}
                     <option value="{{ kind }}" {{ filters.kind == kind ? 'selected' : '' }}>{{ t('incidents.kind.' ~ kind) }}</option>
                     {% endfor %}
                 </select>
@@ -126,13 +126,15 @@
                     {% set duration_days = (duration / 86400)|round(0, 'floor') %}
                     {% set duration_hours = ((duration % 86400) / 3600)|round(0, 'floor') %}
                     {% set duration_minutes = ((duration % 3600) / 60)|round(0, 'floor') %}
-                    {% set kind_icon = event.kind == 'offline' ? 'fa-link-slash' : (event.kind == 'service' ? 'fa-gears' : 'fa-chart-line') %}
+                    {% set kind_icon = event.kind == 'offline' ? 'fa-link-slash' : (event.kind == 'service' ? 'fa-gears' : (event.kind == 'storage' ? 'fa-hard-drive' : 'fa-chart-line')) %}
                     {% set metric_key = 'incidents.metric.' ~ event.subject_name %}
                     {% set metric_label = t(metric_key) %}
                     {% if event.kind == 'offline' %}
                         {% set problem_title = t('incidents.problem.offline') %}
                     {% elseif event.kind == 'service' %}
                         {% set problem_title = t('incidents.problem.service', {'name': event.subject_name}) %}
+                    {% elseif event.kind == 'storage' %}
+                        {% set problem_title = t('incidents.problem.storage', {'name': event.subject_name|replace({'array:': 'RAID ', 'device:': ''})}) %}
                     {% elseif metric_label != metric_key %}
                         {% set problem_title = metric_label %}
                     {% else %}

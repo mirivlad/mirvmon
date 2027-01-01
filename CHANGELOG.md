@@ -6,6 +6,10 @@ Git history. Until a release tag is created, current work stays under
 
 ## Unreleased
 
+- Add Linux MD RAID and SMART (ATA/SAS/NVMe) storage health monitoring via optional `smartctl` JSON and `/proc/mdstat`, with explicit unknown/unsupported/no-access states, configurable polling, bounded timeouts and unchanged old-agent compatibility.
+- Add storage health UI tab, overview summary, bounded history, management REST/MCP read endpoints, storage alerts with notifications, and migration 042.
+- Add 60/61 management MCP/REST operation counts and OpenAPI schemas for the new storage endpoints.
+
 ## 0.10.2
 
 - Add native MCP OAuth authorization code + PKCE S256, DCR, discovery, explicit administrator consent, access/refresh rotation and revocation.

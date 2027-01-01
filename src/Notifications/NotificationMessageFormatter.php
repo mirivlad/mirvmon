@@ -108,6 +108,10 @@ final class NotificationMessageFormatter
             ];
         }
 
+        if (str_starts_with($eventType, 'storage_')) {
+            return $this->storageMessage($eventType, $payload, $time);
+        }
+
         if (str_starts_with($eventType, 'website_')) {
             return $this->websiteMessage($eventType, $payload, $time);
         }
@@ -309,6 +313,90 @@ final class NotificationMessageFormatter
         }
 
         return 'Открыть сервер: ' . $this->publicBaseUrl . '/servers/' . $serverId;
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array{subject: string, body: string}
+     */
+    private function storageMessage(string $eventType, array $payload, string $time): array
+    {
+        $server = $this->text($payload['server_name'] ?? 'unknown');
+        $target = ($payload['target'] ?? '') === 'array' ? 'RAID-массив' : 'Накопитель';
+        $name = $this->text($payload['name'] ?? $payload['subject'] ?? 'unknown');
+        $health = $this->text($payload['health'] ?? 'unknown');
+        $severity = $this->text($payload['severity'] ?? 'warning');
+        $recovered = $eventType === 'storage_recovered';
+        $state = match ($health) {
+            'healthy' => 'исправно',
+            'degraded' => 'деградация',
+            'failed' => 'отказ',
+            'unknown' => 'неизвестно',
+            'unsupported' => 'не поддерживается',
+            'no_access' => 'нет доступа',
+            'not_present' => 'не обнаружено',
+            'partial' => 'частичные данные',
+            default => $health,
+        };
+        $lines = [
+            'Сервер: ' . $server,
+            'Объект: ' . $target . ' ' . $name,
+            'Состояние: ' . $state . ' (' . $health . ')',
+        ];
+        $reason = $this->text($payload['reason'] ?? '');
+        if ($reason !== '') {
+            $lines[] = 'Причина: ' . $reason;
+        }
+        $details = is_array($payload['details'] ?? null) ? $payload['details'] : [];
+        if (($payload['target'] ?? '') === 'array') {
+            foreach ([
+                'level' => 'Уровень RAID',
+                'devices_active' => 'Активных дисков',
+                'devices_total' => 'Всего дисков',
+                'devices_failed' => 'Отказавших дисков',
+                'devices_spare' => 'Запасных дисков',
+                'sync_action' => 'Синхронизация',
+                'sync_progress' => 'Прогресс синхронизации',
+            ] as $field => $label) {
+                if (isset($details[$field]) && !is_array($details[$field])) {
+                    $value = $this->text($details[$field]);
+                    $lines[] = $label . ': ' . $value . ($field === 'sync_progress' ? '%' : '');
+                }
+            }
+        } else {
+            foreach ([
+                'kind' => 'Тип',
+                'model' => 'Модель',
+                'temperature_c' => 'Температура, °C',
+                'smart_status_passed' => 'SMART status',
+                'reallocated_sectors' => 'Переназначено секторов',
+                'pending_sectors' => 'Нестабильных секторов',
+                'uncorrectable_sectors' => 'Неисправимых ошибок',
+                'nvme_percentage_used' => 'Износ, %',
+                'nvme_media_errors' => 'Ошибок носителя',
+                'nvme_critical_warning' => 'Критическое предупреждение',
+            ] as $field => $label) {
+                if (isset($details[$field]) && !is_array($details[$field])) {
+                    $lines[] = $label . ': ' . $this->text($details[$field]);
+                }
+            }
+        }
+        $lines[] = 'Серьёзность: ' . $severity;
+        $lines[] = 'Время события: ' . $time;
+
+        return [
+            'subject' => $recovered
+                ? sprintf('✅ Хранилище восстановлено: %s / %s %s', $server, $target, $name)
+                : sprintf(
+                    '%s %s: %s / %s %s',
+                    $severity === 'critical' ? '🚨' : '⚠️',
+                    $severity === 'critical' ? 'Критическая проблема хранилища' : 'Предупреждение хранилища',
+                    $server,
+                    $target,
+                    $name
+                ),
+            'body' => implode("\n", $lines),
+        ];
     }
 
     /**

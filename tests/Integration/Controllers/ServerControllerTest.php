@@ -304,6 +304,46 @@ final class ServerControllerTest extends TestCase
         );
     }
 
+    public function testServerSettingsPersistBoundedStoragePollInterval(): void
+    {
+        $serverId = (int) self::$pdo?->query(
+            "INSERT INTO servers (name) VALUES ('storage-settings-server') RETURNING id"
+        )->fetchColumn();
+        self::$pdo?->exec("INSERT INTO agent_configs (server_id) VALUES ({$serverId})");
+        $request = (new ServerRequestFactory())
+            ->createServerRequest('POST', 'https://monitor.example/servers/' . $serverId)
+            ->withParsedBody([
+                'name' => 'storage-settings-server',
+                'offline_timeout' => '300',
+                'display_widgets' => [],
+                'storage_poll_interval_seconds' => '600',
+            ]);
+        $response = $this->controller->update(
+            $request,
+            (new ResponseFactory())->createResponse(),
+            ['id' => (string) $serverId]
+        );
+        self::assertSame(302, $response->getStatusCode());
+        self::assertSame('600', (string) self::$pdo?->query(
+            'SELECT storage_poll_interval_seconds FROM agent_configs WHERE server_id = ' . $serverId
+        )->fetchColumn());
+
+        $invalid = $this->controller->update(
+            $request->withParsedBody([
+                'name' => 'storage-settings-server',
+                'offline_timeout' => '300',
+                'display_widgets' => [],
+                'storage_poll_interval_seconds' => '30',
+            ]),
+            (new ResponseFactory())->createResponse(),
+            ['id' => (string) $serverId]
+        );
+        self::assertSame(302, $invalid->getStatusCode());
+        self::assertSame('600', (string) self::$pdo?->query(
+            'SELECT storage_poll_interval_seconds FROM agent_configs WHERE server_id = ' . $serverId
+        )->fetchColumn());
+    }
+
     public function testQuickWebsiteProbeToggleEnablesAndDisablesCapableAgent(): void
     {
         $serverId = (int) self::$pdo?->query(

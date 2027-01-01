@@ -30,6 +30,12 @@ final class ServerDiagnostics
             'get_latest_metrics' => $this->latest($id, (string)($input['after_name'] ?? ''), (int)($input['limit'] ?? 50)),
             'get_services' => $this->services($id, (string)($input['after_name'] ?? ''), (int)($input['limit'] ?? 50)),
             'get_processes' => $this->processes($id, (int)($input['limit'] ?? 20)),
+            'get_storage_health' => $this->storageHealth($id),
+            'get_storage_health_history' => $this->storageHealthHistory(
+                $id,
+                (string)($input['period'] ?? '24h'),
+                (int)($input['limit'] ?? 25)
+            ),
             'list_monitored_services' => ['items'=>(new ServerRepository($this->pdo))->monitoredServices($id)],
             'get_agent_config' => $this->config($id),
             'get_agent_status' => $this->agentStatus($id),
@@ -113,14 +119,47 @@ final class ServerDiagnostics
     }
 
     /** @return array<string,mixed> */
+    private function storageHealth(int $id): array
+    {
+        $health = (new \App\Services\StorageHealthService($this->pdo))->current($id);
+        if ($health === null) {
+            throw new OperationException(404, 'Resource not found.');
+        }
+        return $health;
+    }
+
+    /** @return array<string,mixed> */
+    private function storageHealthHistory(int $id, string $period, int $limit): array
+    {
+        $interval = match ($period) {
+            '1h' => '-1 hour',
+            '6h' => '-6 hours',
+            '24h' => '-24 hours',
+            '7d' => '-7 days',
+            '30d' => '-30 days',
+            default => throw new OperationException(400, 'Invalid period.'),
+        };
+        $end = new DateTimeImmutable();
+        $start = $end->modify($interval);
+        return [
+            ...['period' => $period],
+            ...(new \App\Services\StorageHealthService($this->pdo))->history($id, $start, $end, $limit),
+        ];
+    }
+
+    /** @return array<string,mixed> */
     private function config(int $id): array
     {
-        $stmt = $this->pdo->prepare('SELECT interval_seconds,enabled,website_probe_enabled FROM agent_configs WHERE server_id=:id');
+        $storageColumn = \App\Repositories\StorageHealthRepository::agentConfigColumnAvailable($this->pdo);
+        $select = 'interval_seconds,enabled,website_probe_enabled'
+            . ($storageColumn ? ',storage_poll_interval_seconds' : '');
+        $stmt = $this->pdo->prepare('SELECT ' . $select . ' FROM agent_configs WHERE server_id=:id');
         $stmt->execute(['id'=>$id]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!is_array($row)) {
             return ['configured'=>false];
         }
+        $row['storage_poll_interval_seconds'] = (int) ($row['storage_poll_interval_seconds'] ?? 300);
         return ['configured'=>true,...$row,'monitor_services'=>(new ServerRepository($this->pdo))->monitoredServices($id)];
     }
 

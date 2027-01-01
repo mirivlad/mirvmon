@@ -475,6 +475,94 @@ SH
         self::assertSame([], $disabledBody['probe_jobs']);
     }
 
+    public function testAgentConfigurationAdvertisesStorageHealthOnlyToCapableAgents(): void
+    {
+        $credential = $this->issuer->exchange(
+            $this->issuer->issueInstaller($this->serverId)
+        );
+        $request = (new ServerRequestFactory())
+            ->createServerRequest('GET', 'https://download.example/api/v1/agent/config')
+            ->withHeader('Authorization', 'Bearer ' . $credential->token);
+        $legacy = json_decode(
+            (string) $this->controller->getAgentConfig(
+                $request,
+                (new ResponseFactory())->createResponse(),
+                []
+            )->getBody(),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+        self::assertArrayNotHasKey('storage_health_v1', $legacy);
+        self::assertArrayNotHasKey('storage_poll_interval_seconds', $legacy);
+
+        self::$pdo?->prepare(
+            "UPDATE servers
+             SET agent_capabilities = '[\"storage_health_v1\"]'::jsonb
+             WHERE id = :server_id"
+        )->execute(['server_id' => $this->serverId]);
+        self::$pdo?->prepare(
+            'UPDATE agent_configs
+             SET storage_poll_interval_seconds = 600
+             WHERE server_id = :server_id'
+        )->execute(['server_id' => $this->serverId]);
+        $capable = json_decode(
+            (string) $this->controller->getAgentConfig(
+                $request,
+                (new ResponseFactory())->createResponse(),
+                []
+            )->getBody(),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+        self::assertTrue($capable['storage_health_v1']);
+        self::assertSame(600, $capable['storage_poll_interval_seconds']);
+    }
+
+    public function testAdministrativeAgentConfigStoresBoundedStorageInterval(): void
+    {
+        $get = json_decode(
+            (string) $this->controller->getConfig(
+                (new ServerRequestFactory())->createServerRequest('GET', '/agent/' . $this->serverId . '/config'),
+                (new ResponseFactory())->createResponse(),
+                ['id' => (string) $this->serverId]
+            )->getBody(),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+        self::assertSame(300, $get['storage_poll_interval_seconds']);
+
+        $body = [
+            'interval_seconds' => 60,
+            'monitor_services' => [],
+            'enabled' => true,
+            'website_probe_enabled' => false,
+            'storage_poll_interval_seconds' => 600,
+        ];
+        $saved = $this->controller->updateConfig(
+            (new ServerRequestFactory())
+                ->createServerRequest('POST', '/agent/' . $this->serverId . '/config')
+                ->withParsedBody($body),
+            (new ResponseFactory())->createResponse(),
+            ['id' => (string) $this->serverId]
+        );
+        self::assertSame(200, $saved->getStatusCode());
+        self::assertSame('600', (string) self::$pdo?->query(
+            'SELECT storage_poll_interval_seconds FROM agent_configs WHERE server_id = ' . $this->serverId
+        )->fetchColumn());
+
+        $invalid = $this->controller->updateConfig(
+            (new ServerRequestFactory())
+                ->createServerRequest('POST', '/agent/' . $this->serverId . '/config')
+                ->withParsedBody(array_replace($body, ['storage_poll_interval_seconds' => 30])),
+            (new ResponseFactory())->createResponse(),
+            ['id' => (string) $this->serverId]
+        );
+        self::assertSame(422, $invalid->getStatusCode());
+    }
+
     private function createArtifactDirectory(): string
     {
         $directory = sys_get_temp_dir() . '/mirvmon-controller-artifacts-' . bin2hex(random_bytes(8));

@@ -38,6 +38,8 @@
                             {% set problem = t('incidents.problem.offline') %}
                         {% elseif event.kind == 'service' %}
                             {% set problem = t('incidents.problem.service', {'name': event.subject_name}) %}
+                        {% elseif event.kind == 'storage' %}
+                            {% set problem = t('incidents.problem.storage', {'name': event.subject_name|replace({'array:': 'RAID ', 'device:': ''})}) %}
                         {% elseif metric_label != metric_key %}
                             {% set problem = metric_label %}
                         {% else %}
@@ -105,6 +107,8 @@
                             {% set problem = t('incidents.problem.offline') %}
                         {% elseif event.kind == 'service' %}
                             {% set problem = t('incidents.problem.service', {'name': event.subject_name}) %}
+                        {% elseif event.kind == 'storage' %}
+                            {% set problem = t('incidents.problem.storage', {'name': event.subject_name|replace({'array:': 'RAID ', 'device:': ''})}) %}
                         {% elseif metric_label != metric_key %}
                             {% set problem = metric_label %}
                         {% else %}
