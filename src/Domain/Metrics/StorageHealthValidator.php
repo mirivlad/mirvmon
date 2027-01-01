@@ -28,11 +28,11 @@ final class StorageHealthValidator
     private const COLLECTOR_FIELDS = ['status', 'reason', 'arrays'];
     private const SMART_FIELDS = ['status', 'reason', 'devices'];
     private const ARRAY_FIELDS = [
-        'name', 'level', 'state', 'health', 'devices_total', 'devices_active',
+        'name', 'id', 'level', 'state', 'health', 'devices_total', 'devices_active',
         'devices_failed', 'devices_spare', 'sync_action', 'sync_progress',
     ];
     private const DEVICE_FIELDS = [
-        'device', 'kind', 'model', 'status', 'reason', 'temperature_c',
+        'device', 'id', 'kind', 'model', 'status', 'reason', 'temperature_c',
         'smart_status_passed', 'reallocated_sectors', 'pending_sectors',
         'uncorrectable_sectors', 'nvme_media_errors', 'nvme_critical_warning',
         'nvme_percentage_used',
@@ -149,6 +149,7 @@ final class StorageHealthValidator
 
         return [
             'name' => $name,
+            'id' => $this->identity($value['id'] ?? ''),
             'level' => $level,
             'state' => $state,
             'health' => $health,
@@ -193,6 +194,7 @@ final class StorageHealthValidator
 
         return [
             'device' => $device,
+            'id' => $this->identity($value['id'] ?? ''),
             'kind' => $kind,
             'model' => $model,
             'status' => $status,
@@ -204,8 +206,23 @@ final class StorageHealthValidator
             'uncorrectable_sectors' => $this->optionalCounter($value['uncorrectable_sectors'] ?? null),
             'nvme_media_errors' => $this->optionalCounter($value['nvme_media_errors'] ?? null),
             'nvme_critical_warning' => $this->optionalRange($value['nvme_critical_warning'] ?? null, 0, 65535),
-            'nvme_percentage_used' => $this->optionalRange($value['nvme_percentage_used'] ?? null, 0, 100),
+            'nvme_percentage_used' => $this->optionalRange($value['nvme_percentage_used'] ?? null, 0, 65535),
         ];
+    }
+
+    private function identity(mixed $value): string
+    {
+        if ($value === null || $value === '') {
+            return '';
+        }
+        if (
+            !is_string($value)
+            || preg_match('/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/', $value) !== 1
+        ) {
+            throw new MetricsValidationException('invalid_storage_health');
+        }
+
+        return $value;
     }
 
     private function status(mixed $value): string

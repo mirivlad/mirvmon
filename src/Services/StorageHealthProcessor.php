@@ -71,7 +71,12 @@ final class StorageHealthProcessor
             'health' => $encoded,
         ]);
 
-        $this->evaluateAlerts($server, $envelope, $health);
+        $fresh = StorageHealthFreshness::isFresh(
+            $envelope->sampleTime,
+            new DateTimeImmutable(),
+            StorageHealthFreshness::intervalSeconds($this->pdo, $server['id'])
+        );
+        $this->evaluateAlerts($server, $envelope, $health, $fresh);
     }
 
     /** @param array<string, mixed> $existing */
@@ -92,15 +97,23 @@ final class StorageHealthProcessor
      * @param array{id: int, name: string} $server
      * @param array<string, mixed> $health
      */
-    private function evaluateAlerts(array $server, MetricsEnvelope $envelope, array $health): void
-    {
+    private function evaluateAlerts(
+        array $server,
+        MetricsEnvelope $envelope,
+        array $health,
+        bool $fresh
+    ): void {
         $observed = [];
         foreach ($health['md_raid']['arrays'] ?? [] as $array) {
             if (!is_array($array)) {
                 continue;
             }
-            $observed[$this->subjectKey('array', (string) $array['name'])] = [
+            $id = is_string($array['id'] ?? null) ? trim($array['id']) : '';
+            $subject = $this->subjectKey('array', (string) $array['name'], $id);
+            $observed[$subject] = [
+                'subject' => $subject,
                 'target' => 'array',
+                'id' => $id,
                 'name' => (string) $array['name'],
                 'health' => (string) $array['health'],
                 'reason' => '',
@@ -111,8 +124,12 @@ final class StorageHealthProcessor
             if (!is_array($device)) {
                 continue;
             }
-            $observed[$this->subjectKey('device', (string) $device['device'])] = [
+            $id = is_string($device['id'] ?? null) ? trim($device['id']) : '';
+            $subject = $this->subjectKey('device', (string) $device['device'], $id);
+            $observed[$subject] = [
+                'subject' => $subject,
                 'target' => 'device',
+                'id' => $id,
                 'name' => (string) $device['device'],
                 'health' => (string) $device['status'],
                 'reason' => (string) $device['reason'],
@@ -129,6 +146,7 @@ final class StorageHealthProcessor
             $active = $this->activeAlert($server['id'], $subject);
             $details = json_encode([
                 'target' => $item['target'],
+                'id' => $item['id'],
                 'name' => $item['name'],
                 'health' => $item['health'],
                 'reason' => $item['reason'],
@@ -191,7 +209,11 @@ final class StorageHealthProcessor
              FOR UPDATE"
         );
         $active->execute(['server_id' => $server['id']]);
+        $overallUsable = in_array($health['status'] ?? null, ['ok', 'degraded', 'failed'], true);
         foreach ($active->fetchAll() as $alert) {
+            if (!$fresh || !$overallUsable) {
+                continue;
+            }
             $subject = (string) $alert['subject'];
             $item = $observed[$subject] ?? null;
             if ($item === null || $item['health'] !== 'healthy') {
@@ -208,6 +230,7 @@ final class StorageHealthProcessor
                 'id' => (int) $alert['id'],
                 'details' => json_encode([
                     'target' => $item['target'],
+                    'id' => $item['id'],
                     'name' => $item['name'],
                     'health' => 'healthy',
                     'reason' => '',
@@ -245,7 +268,7 @@ final class StorageHealthProcessor
 
     /**
      * @param array{id: int, name: string} $server
-     * @param array{target: string, name: string, health: string, reason: string, details: array<string, mixed>} $item
+     * @param array{subject: string, target: string, id: string, name: string, health: string, reason: string, details: array<string, mixed>} $item
      */
     private function enqueue(
         array $server,
@@ -261,7 +284,7 @@ final class StorageHealthProcessor
             'event' => $event,
             'server_id' => $server['id'],
             'server_name' => $server['name'],
-            'subject' => $this->subjectKey($item['target'], $item['name']),
+            'subject' => $item['subject'],
             'target' => $item['target'],
             'name' => $item['name'],
             'health' => $event === 'recovered' ? 'healthy' : $item['health'],
@@ -285,9 +308,9 @@ final class StorageHealthProcessor
         );
     }
 
-    private function subjectKey(string $target, string $name): string
+    private function subjectKey(string $target, string $name, string $id): string
     {
-        return $target . ':' . $name;
+        return $target . ':' . ($id !== '' ? $id : $name);
     }
 
     private function schemaAvailable(): bool

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"os/exec"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -14,16 +15,31 @@ import (
 	"github.com/mirivlad/mirvmon/agent/internal/protocol"
 )
 
-const maxSmartCounter = 1000000000000
+const (
+	maxSmartCounter     = 1000000000000
+	maxNvmeWearPercent  = 65535
+	smartExitCommand    = 1 << 0
+	smartExitOpenFailed = 1 << 1
+	smartExitReadFailed = 1 << 2
+	smartExitFailing    = 1 << 3
+	smartExitPrefail    = 1 << 4
+	smartExitPastFail   = 1 << 5
+	smartExitErrorLog   = 1 << 6
+	smartExitSelfTest   = 1 << 7
+)
 
 type smartctlOutput struct {
-	ModelName    string `json:"model_name"`
-	SmartSupport *struct {
+	ModelName     string `json:"model_name"`
+	SerialNumber  string `json:"serial_number"`
+	WorldWideName string `json:"world_wide_name"`
+	LogicalUnitID string `json:"logical_unit_id"`
+	SmartSupport  *struct {
 		Available *bool `json:"available"`
 		Enabled   *bool `json:"enabled"`
 	} `json:"smart_support"`
 	SmartStatus *struct {
-		Passed *bool `json:"passed"`
+		Passed    *bool `json:"passed"`
+		Available *bool `json:"available"`
 	} `json:"smart_status"`
 	Temperature *struct {
 		Current *float64 `json:"current"`
@@ -105,6 +121,12 @@ func parseSmartctlDevice(name, stdout, stderr string, commandErr error) protocol
 
 	device.Model = truncateUTF8(sanitizeModel(output.ModelName), 128)
 	device.Kind = smartDeviceKind(name, output.Device)
+	for _, identityValue := range []string{output.WorldWideName, output.SerialNumber, output.LogicalUnitID} {
+		if id := stableStorageID("disk", identityValue); id != "" {
+			device.ID = id
+			break
+		}
+	}
 	if output.SmartSupport != nil {
 		if output.SmartSupport.Available != nil && !*output.SmartSupport.Available {
 			device.Status, device.Reason = "unsupported", "smart_not_available"
@@ -115,7 +137,12 @@ func parseSmartctlDevice(name, stdout, stderr string, commandErr error) protocol
 			return device
 		}
 	}
+	if output.SmartStatus != nil && output.SmartStatus.Available != nil && !*output.SmartStatus.Available {
+		device.Status, device.Reason = "unsupported", "smart_not_available"
+		return device
+	}
 
+	exitStatus := smartctlExitStatus(output, commandErr)
 	var passed *bool
 	if output.SmartStatus != nil && output.SmartStatus.Passed != nil {
 		value := *output.SmartStatus.Passed
@@ -151,8 +178,8 @@ func parseSmartctlDevice(name, stdout, stderr string, commandErr error) protocol
 		if output.Nvme.CriticalWarning != nil {
 			device.NvmeCriticalWarning = boundedRange(*output.Nvme.CriticalWarning, 0, 65535)
 		}
-		if output.Nvme.PercentageUsed != nil {
-			device.NvmePercentageUsed = boundedRange(*output.Nvme.PercentageUsed, 0, 100)
+		if output.Nvme.PercentageUsed != nil && *output.Nvme.PercentageUsed >= 0 {
+			device.NvmePercentageUsed = boundedRange(*output.Nvme.PercentageUsed, 0, maxNvmeWearPercent)
 		}
 		if output.Nvme.MediaErrors != nil {
 			device.NvmeMediaErrors = boundedCounter(*output.Nvme.MediaErrors)
@@ -181,11 +208,8 @@ func parseSmartctlDevice(name, stdout, stderr string, commandErr error) protocol
 		}
 	}
 
-	device.Status, device.Reason = classifySmartHealth(device, passed, attributeFailure)
-	if device.Status == "unknown" &&
-		(device.Reason == "parse_error" || device.Reason == "smart_status_missing") &&
-		output.Smartctl != nil && output.Smartctl.ExitStatus != nil &&
-		(*output.Smartctl.ExitStatus&2) != 0 {
+	device.Status, device.Reason = classifySmartHealth(device, passed, attributeFailure, exitStatus)
+	if device.Status == "unknown" && exitStatus&smartExitOpenFailed != 0 {
 		switch {
 		case containsAny(diagnostic, "permission denied", "operation not permitted", "must be root"):
 			device.Status, device.Reason = "no_access", "permission_denied"
@@ -198,6 +222,26 @@ func parseSmartctlDevice(name, stdout, stderr string, commandErr error) protocol
 	return device
 }
 
+func smartctlExitStatus(output smartctlOutput, commandErr error) int {
+	if output.Smartctl != nil && output.Smartctl.ExitStatus != nil {
+		return *output.Smartctl.ExitStatus
+	}
+	if commandErr == nil {
+		return 0
+	}
+	var exitError *exec.ExitError
+	if errors.As(commandErr, &exitError) {
+		return exitError.ExitCode()
+	}
+	const prefix = "exit status "
+	if strings.HasPrefix(commandErr.Error(), prefix) {
+		if parsed, err := strconv.Atoi(strings.TrimPrefix(commandErr.Error(), prefix)); err == nil {
+			return parsed
+		}
+	}
+	return smartExitReadFailed
+}
+
 func smartctlDiagnostic(output smartctlOutput, stderr string, commandErr error) string {
 	parts := []string{strings.ToLower(stderr), strings.ToLower(errorText(commandErr))}
 	if output.Smartctl != nil {
@@ -208,8 +252,16 @@ func smartctlDiagnostic(output smartctlOutput, stderr string, commandErr error) 
 	return strings.Join(parts, " ")
 }
 
-func classifySmartHealth(device protocol.StorageDevice, passed *bool, attributeFailure bool) (string, string) {
+func classifySmartHealth(
+	device protocol.StorageDevice,
+	passed *bool,
+	attributeFailure bool,
+	exitStatus int,
+) (string, string) {
 	if passed != nil && !*passed {
+		return "failed", "smart_status_failed"
+	}
+	if exitStatus&smartExitFailing != 0 {
 		return "failed", "smart_status_failed"
 	}
 	if device.NvmeCriticalWarning != nil && *device.NvmeCriticalWarning > 0 {
@@ -225,10 +277,28 @@ func classifySmartHealth(device protocol.StorageDevice, passed *bool, attributeF
 	if device.NvmePercentageUsed != nil && *device.NvmePercentageUsed >= 90 {
 		return "degraded", "nvme_wear"
 	}
-	if passed == nil && device.TemperatureC == nil && device.ReallocatedSectors == nil &&
-		device.PendingSectors == nil && device.UncorrectableSectors == nil &&
-		device.NvmeMediaErrors == nil && device.NvmeCriticalWarning == nil &&
-		device.NvmePercentageUsed == nil {
+	if exitStatus&smartExitPrefail != 0 {
+		return "degraded", "smart_prefail_attribute"
+	}
+	if exitStatus&smartExitPastFail != 0 {
+		return "degraded", "smart_past_failure"
+	}
+	if exitStatus&smartExitErrorLog != 0 {
+		return "degraded", "smart_error_log"
+	}
+	if exitStatus&smartExitSelfTest != 0 {
+		return "degraded", "smart_self_test_log"
+	}
+	if exitStatus&smartExitCommand != 0 {
+		return "unknown", "parse_error"
+	}
+	if exitStatus&smartExitOpenFailed != 0 {
+		return "unknown", "io_error"
+	}
+	if exitStatus&smartExitReadFailed != 0 {
+		return "unknown", "smart_read_failed"
+	}
+	if passed == nil {
 		return "unknown", "smart_status_missing"
 	}
 	return "healthy", ""

@@ -140,10 +140,10 @@ final class AlertControllerTest extends TestCase
         )->fetchColumn();
         self::$pdo?->prepare(
             "INSERT INTO alerts (server_id, kind, subject, severity, details)
-             VALUES (:server_id, 'storage', 'array:md0', 'critical', CAST(:details AS jsonb))"
+             VALUES (:server_id, 'storage', 'array:abcdef0123456789abcdef0123456789', 'critical', CAST(:details AS jsonb))"
         )->execute([
             'server_id' => $serverId,
-            'details' => '{"target":"array","name":"md0","health":"failed"}',
+            'details' => '{"target":"array","id":"abcdef0123456789abcdef0123456789","name":"md0","health":"failed"}',
         ]);
 
         $response = $this->controller->index(

@@ -137,7 +137,14 @@ final class StorageHealthValidationTest extends TestCase
         ];
         yield 'nvme percentage out of range' => [
             static function (array $health): array {
-                $health['smart']['devices'][0]['nvme_percentage_used'] = 101;
+                $health['smart']['devices'][0]['nvme_percentage_used'] = 65536;
+                return $health;
+            },
+            'invalid_storage_health',
+        ];
+        yield 'invalid stable device identity' => [
+            static function (array $health): array {
+                $health['smart']['devices'][0]['id'] = 'bad identity!';
                 return $health;
             },
             'invalid_storage_health',
@@ -184,6 +191,24 @@ final class StorageHealthValidationTest extends TestCase
             },
             'storage_health_too_large',
         ];
+    }
+
+    public function testStableIdentityAndWearAbove100AreNormalizedWithoutClamping(): void
+    {
+        $health = $this->validStorageHealth();
+        $health['md_raid']['arrays'][0]['id'] = 'abcdef0123456789abcdef0123456789';
+        $health['smart']['devices'][0]['id'] = str_repeat('a', 32);
+        $health['smart']['devices'][0]['nvme_percentage_used'] = 105;
+
+        $result = (new StorageHealthValidator())->validate($health);
+        self::assertSame('abcdef0123456789abcdef0123456789', $result['md_raid']['arrays'][0]['id']);
+        self::assertSame(str_repeat('a', 32), $result['smart']['devices'][0]['id']);
+        self::assertSame(105, $result['smart']['devices'][0]['nvme_percentage_used']);
+
+        unset($health['md_raid']['arrays'][0]['id'], $health['smart']['devices'][0]['id']);
+        $result = (new StorageHealthValidator())->validate($health);
+        self::assertSame('', $result['md_raid']['arrays'][0]['id']);
+        self::assertSame('', $result['smart']['devices'][0]['id']);
     }
 
     public function testValidatorBoundsConstantsMatchAgent(): void

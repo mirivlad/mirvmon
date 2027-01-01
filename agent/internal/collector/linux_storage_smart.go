@@ -33,12 +33,16 @@ func (collector *linuxCollector) collectSmart(ctx context.Context) protocol.Stor
 	if len(devices) == 0 {
 		return protocol.StorageSmartHealth{Status: "not_present", Devices: []protocol.StorageDevice{}}
 	}
+	identities := make(map[string]string, len(devices))
+	for _, name := range devices {
+		identities[name] = collector.storageDeviceIdentity(name)
+	}
 
 	if collector.source.lookPath == nil {
-		return unsupportedSmartDevices(devices, "smartctl_missing")
+		return unsupportedSmartDevices(devices, "smartctl_missing", identities)
 	}
 	if _, err := collector.source.lookPath("smartctl"); err != nil {
-		return unsupportedSmartDevices(devices, "smartctl_missing")
+		return unsupportedSmartDevices(devices, "smartctl_missing", identities)
 	}
 
 	budgetContext, cancelBudget := context.WithTimeout(ctx, collector.smartBudget())
@@ -46,7 +50,7 @@ func (collector *linuxCollector) collectSmart(ctx context.Context) protocol.Stor
 	results := make([]protocol.StorageDevice, 0, len(devices))
 	for _, name := range devices {
 		if budgetContext.Err() != nil {
-			results = append(results, missingSmartDevice(name, "unknown", "budget_exhausted"))
+			results = append(results, missingSmartDevice(name, "unknown", "budget_exhausted", identities[name]))
 			continue
 		}
 		deviceContext, cancelDevice := context.WithTimeout(budgetContext, collector.perDeviceSmartTimeout())
@@ -58,10 +62,14 @@ func (collector *linuxCollector) collectSmart(ctx context.Context) protocol.Stor
 			if budgetContext.Err() != nil {
 				reason = "budget_exhausted"
 			}
-			results = append(results, missingSmartDevice(name, "unknown", reason))
+			results = append(results, missingSmartDevice(name, "unknown", reason, identities[name]))
 			continue
 		}
-		results = append(results, parseSmartctlDevice(name, stdout, stderr, err))
+		parsed := parseSmartctlDevice(name, stdout, stderr, err)
+		if identities[name] != "" {
+			parsed.ID = identities[name]
+		}
+		results = append(results, parsed)
 	}
 	status, reason := aggregateDeviceStatuses(results)
 	if truncated && status == "ok" {
@@ -94,14 +102,27 @@ func (collector *linuxCollector) discoverStorageDevices() ([]string, string, str
 		}
 	}
 	seen := make(map[string]bool)
+	nvmeByController := make(map[string]string)
 	devices := make([]string, 0)
 	for _, entry := range entries {
 		name := entry.Name()
+		if controller, ok := nvmeControllerName(name); ok {
+			if current, exists := nvmeByController[controller]; !exists || name < current {
+				nvmeByController[controller] = name
+			}
+			continue
+		}
 		if !physicalBlockDevice(name) || seen[name] {
 			continue
 		}
 		seen[name] = true
 		devices = append(devices, name)
+	}
+	for _, name := range nvmeByController {
+		if !seen[name] {
+			seen[name] = true
+			devices = append(devices, name)
+		}
 	}
 	sort.Strings(devices)
 	truncated := false
@@ -113,24 +134,41 @@ func (collector *linuxCollector) discoverStorageDevices() ([]string, string, str
 }
 
 func physicalBlockDevice(name string) bool {
-	for _, prefix := range []string{"sd", "hd", "vd", "xvd", "nvme"} {
+	for _, prefix := range []string{"sd", "hd", "vd", "xvd"} {
 		if strings.HasPrefix(name, prefix) {
+			suffix := strings.TrimPrefix(name, prefix)
+			if suffix == "" {
+				return false
+			}
+			for _, character := range suffix {
+				if character < 'a' || character > 'z' {
+					return false
+				}
+			}
 			return true
 		}
 	}
 	return false
 }
 
-func unsupportedSmartDevices(devices []string, reason string) protocol.StorageSmartHealth {
+func unsupportedSmartDevices(
+	devices []string,
+	reason string,
+	identities map[string]string,
+) protocol.StorageSmartHealth {
 	result := make([]protocol.StorageDevice, 0, len(devices))
 	for _, name := range devices {
-		result = append(result, missingSmartDevice(name, "unsupported", reason))
+		result = append(result, missingSmartDevice(name, "unsupported", reason, identities[name]))
 	}
 	return protocol.StorageSmartHealth{Status: "unsupported", Reason: reason, Devices: result}
 }
 
-func missingSmartDevice(name, status, reason string) protocol.StorageDevice {
+func missingSmartDevice(name, status, reason string, identities ...string) protocol.StorageDevice {
+	id := ""
+	if len(identities) > 0 {
+		id = identities[0]
+	}
 	return protocol.StorageDevice{
-		Device: name, Kind: "unknown", Model: "", Status: status, Reason: reason,
+		Device: name, ID: id, Kind: "unknown", Model: "", Status: status, Reason: reason,
 	}
 }

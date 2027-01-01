@@ -662,6 +662,10 @@ final class ManagementApiTest extends TestCase
         $serverId=(int)self::$pdo->query("INSERT INTO servers(name,agent_capabilities) VALUES('storage-api-server','[\"storage_health_v1\"]'::jsonb) RETURNING id")->fetchColumn();
         $otherId=(int)self::$pdo->query("INSERT INTO servers(name) VALUES('storage-api-other') RETURNING id")->fetchColumn();
         self::$pdo->exec("INSERT INTO agent_configs(server_id) VALUES({$serverId})");
+        self::$pdo->prepare(
+            "INSERT INTO agent_tokens(server_id,token_hash,last_used_at)
+             VALUES (:id,:hash,CURRENT_TIMESTAMP)"
+        )->execute(['id'=>$serverId,'hash'=>hash('sha256',str_repeat('t',64))]);
         $health = [
             'status'=>'degraded',
             'md_raid'=>['status'=>'degraded','reason'=>'','arrays'=>[[
@@ -724,6 +728,8 @@ final class ManagementApiTest extends TestCase
         self::assertSame(200,$current->getStatusCode(),(string)$current->getBody());
         $currentData=$decode($current);
         self::assertTrue($currentData['reported']);
+        self::assertTrue($currentData['fresh']);
+        self::assertSame('fresh',$currentData['freshness']);
         self::assertSame('degraded',$currentData['status']);
         self::assertSame('md0',$currentData['md_raid']['arrays'][0]['name']);
         self::assertSame(42.5,(float)$currentData['md_raid']['arrays'][0]['sync_progress']);
@@ -743,10 +749,43 @@ final class ManagementApiTest extends TestCase
         self::assertContains('get_storage_health_history',$toolNames);
         $mcpCurrent=$decode($rpc('tools/call',['name'=>'get_storage_health','arguments'=>['id'=>$serverId]]));
         self::assertFalse($mcpCurrent['result']['isError'],json_encode($mcpCurrent));
+        self::assertTrue($mcpCurrent['result']['structuredContent']['fresh']);
         self::assertSame('degraded',$mcpCurrent['result']['structuredContent']['status']);
         $mcpHistory=$decode($rpc('tools/call',['name'=>'get_storage_health_history','arguments'=>['id'=>$serverId,'period'=>'1h']]));
         self::assertFalse($mcpHistory['result']['isError'],json_encode($mcpHistory));
         self::assertIsArray($mcpHistory['result']['structuredContent']['items']);
+
+        self::$pdo->exec(
+            "UPDATE storage_health_current
+             SET sample_time = CURRENT_TIMESTAMP - INTERVAL '1 hour'
+             WHERE server_id = $serverId"
+        );
+        $staleData=$decode($send('GET','/servers/'.$serverId.'/storage-health'));
+        self::assertTrue($staleData['reported']);
+        self::assertFalse($staleData['fresh']);
+        self::assertTrue($staleData['stale']);
+        self::assertSame('stale',$staleData['freshness']);
+        self::assertSame('stale_data',$staleData['reason']);
+        self::assertSame('unknown',$staleData['status']);
+        self::assertSame([],$staleData['md_raid']['arrays']);
+        self::assertSame('degraded',$staleData['last_known']['status']);
+        self::assertSame('md0',$staleData['last_known']['md_raid']['arrays'][0]['name']);
+        $staleMcp=$decode($rpc('tools/call',['name'=>'get_storage_health','arguments'=>['id'=>$serverId]]));
+        self::assertFalse($staleMcp['result']['structuredContent']['fresh']);
+        self::assertSame('unknown',$staleMcp['result']['structuredContent']['status']);
+        $historyAfterStale=$decode($send('GET','/servers/'.$serverId.'/storage-health/history?period=24h&limit=10'));
+        self::assertCount(1,$historyAfterStale['items']);
+        self::$pdo->exec(
+            "UPDATE servers SET agent_capabilities = '[]'::jsonb WHERE id = $serverId"
+        );
+        $unsupported=$decode($send('GET','/servers/'.$serverId.'/storage-health'));
+        self::assertFalse($unsupported['fresh']);
+        self::assertSame('unsupported',$unsupported['freshness']);
+        self::assertSame('unsupported',$unsupported['status']);
+        self::assertSame('degraded',$unsupported['last_known']['status']);
+        self::$pdo->exec(
+            "UPDATE servers SET agent_capabilities = jsonb_build_array('storage_health_v1') WHERE id = $serverId"
+        );
 
         $updated=$send('PATCH','/servers/'.$serverId.'/agent/config',[
             'storage_poll_interval_seconds'=>600,

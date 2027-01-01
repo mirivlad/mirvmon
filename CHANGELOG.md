@@ -9,6 +9,7 @@ Git history. Until a release tag is created, current work stays under
 - Add Linux MD RAID and SMART (ATA/SAS/NVMe) storage health monitoring via optional `smartctl` JSON and `/proc/mdstat`, with explicit unknown/unsupported/no-access states, configurable polling, bounded timeouts and unchanged old-agent compatibility.
 - Add storage health UI tab, overview summary, bounded history, management REST/MCP read endpoints, storage alerts with notifications, and migration 042.
 - Add 60/61 management MCP/REST operation counts and OpenAPI schemas for the new storage endpoints.
+- Harden storage health: require explicit SMART health proof and parse smartctl exit bitmask (temperature-only/read-error telemetry is unknown, never healthy); freshness/capability-loss/offline states hide stale healthy data while preserving last-known/history and active alerts; stable hashed disk/array identity prevents false recovery on rename/replacement; deduplicate NVMe namespaces per controller; preserve raw NVMe wear values above 100.
 
 ## 0.10.2
 

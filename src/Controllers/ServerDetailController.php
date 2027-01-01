@@ -170,14 +170,18 @@ final class ServerDetailController
                     'value' => $this->translator->trans(
                         'storage.status.' . (string) $storageHealth['status']
                     ),
-                    'subtitle' => $this->translator->trans('storage.overview.subtitle', [
-                        'md' => $this->translator->trans(
-                            'storage.status.' . (string) $storageHealth['md_raid']['status']
+                    'subtitle' => ($storageHealth['fresh'] ?? false) === true
+                        ? $this->translator->trans('storage.overview.subtitle', [
+                            'md' => $this->translator->trans(
+                                'storage.status.' . (string) $storageHealth['md_raid']['status']
+                            ),
+                            'smart' => $this->translator->trans(
+                                'storage.status.' . (string) $storageHealth['smart']['status']
+                            ),
+                        ])
+                        : $this->translator->trans(
+                            'storage.current.' . (string) ($storageHealth['reason'] ?? 'awaiting_data')
                         ),
-                        'smart' => $this->translator->trans(
-                            'storage.status.' . (string) $storageHealth['smart']['status']
-                        ),
-                    ]),
                 ];
             }
         }

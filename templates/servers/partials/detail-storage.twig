@@ -49,13 +49,24 @@
                 </div>
             </div>
             <div class="card-body">
-                {% if not storage_health.reported %}
-                    <div class="alert alert-{{ storage_health.status == 'unsupported' ? 'secondary' : 'warning' }} mb-0">
+                {% if not storage_health.fresh %}
+                    <div class="alert alert-{{ storage_health.freshness in ['unsupported', 'awaiting_data'] ? 'secondary' : 'warning' }} mb-0">
                         <i class="fas fa-circle-info me-1" aria-hidden="true"></i>
-                        {{ t('storage.current.' ~ (storage_health.reason == 'agent_unsupported' ? 'agent_unsupported' : 'awaiting_data')) }}
+                        {{ t('storage.current.' ~ storage_health.reason) }}
+                        {% if storage_health.last_known %}
+                            <div class="small mt-2">
+                                {{ t('storage.current.last_known', {
+                                    status: t('storage.status.' ~ storage_health.last_known.status),
+                                    time: storage_health.last_known.sample_time|date('d.m.Y H:i:s')
+                                }) }}
+                                · {{ t('storage.overview.subtitle', {
+                                    md: t('storage.status.' ~ storage_health.last_known.md_raid.status),
+                                    smart: t('storage.status.' ~ storage_health.last_known.smart.status)
+                                }) }}
+                            </div>
+                        {% endif %}
                     </div>
-                {% endif %}
-
+                {% else %}
                 <div class="mb-4">
                     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
                         <h3 class="h6 mb-0">{{ t('storage.md.title') }}</h3>
@@ -157,6 +168,7 @@
                         </div>
                     {% endif %}
                 </div>
+                {% endif %}
             </div>
         </div>
     {% endif %}

@@ -122,4 +122,47 @@ func TestNewEnvelopeRejectsInvalidStorageHealth(t *testing.T) {
 	}
 }
 
+func TestStorageHealthAcceptsStableIdsAndRawWearAndRejectsInvalidValues(t *testing.T) {
+	health := validStorageHealth()
+	health.MdRaid.Arrays[0].ID = "abcdef0123456789abcdef0123456789"
+	health.Smart.Devices[0].Kind = "nvme"
+	health.Smart.Devices[0].ID = strings.Repeat("a", 32)
+	wear := 105
+	health.Smart.Devices[0].NvmePercentageUsed = &wear
+	measurement := Measurement{
+		OSVersion: "Debian 13", Metrics: map[string]float64{"cpu_load": 1},
+		StorageHealth: health,
+	}
+	if _, err := NewEnvelope(
+		testToken, "0.10.0", "linux-amd64", nil, measurement,
+		time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		"018f47a2-8e4c-7d0a-8d8b-45de8fd746a1",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	badId := validStorageHealth()
+	badId.Smart.Devices[0].ID = "bad identity!"
+	if _, err := NewEnvelope(
+		testToken, "0.10.0", "linux-amd64", nil,
+		Measurement{OSVersion: "Debian 13", Metrics: map[string]float64{"cpu_load": 1}, StorageHealth: badId},
+		time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		"018f47a2-8e4c-7d0a-8d8b-45de8fd746a1",
+	); !errors.Is(err, ErrInvalidStorageHealth) {
+		t.Fatalf("invalid identity got %v", err)
+	}
+
+	badWear := validStorageHealth()
+	tooHigh := 65536
+	badWear.Smart.Devices[0].NvmePercentageUsed = &tooHigh
+	if _, err := NewEnvelope(
+		testToken, "0.10.0", "linux-amd64", nil,
+		Measurement{OSVersion: "Debian 13", Metrics: map[string]float64{"cpu_load": 1}, StorageHealth: badWear},
+		time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC),
+		"018f47a2-8e4c-7d0a-8d8b-45de8fd746a1",
+	); !errors.Is(err, ErrInvalidStorageHealth) {
+		t.Fatalf("invalid wear got %v", err)
+	}
+}
+
 func intPointer(value int) *int { return &value }

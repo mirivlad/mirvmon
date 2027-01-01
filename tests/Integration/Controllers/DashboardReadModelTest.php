@@ -314,6 +314,9 @@ final class DashboardReadModelTest extends TestCase
         ];
         $json = json_encode($health, JSON_THROW_ON_ERROR);
         self::$pdo?->prepare(
+            "UPDATE servers SET agent_capabilities = '[\"storage_health_v1\"]'::jsonb WHERE id = :id"
+        )->execute(['id' => $this->serverId]);
+        self::$pdo?->prepare(
             "INSERT INTO storage_health_current (server_id, sample_time, sample_id, health)
              VALUES (:server_id, CURRENT_TIMESTAMP, '10000000-0000-4000-8000-000000000099', CAST(:health AS jsonb))"
         )->execute(['server_id' => $this->serverId, 'health' => $json]);
@@ -363,6 +366,34 @@ final class DashboardReadModelTest extends TestCase
             ['id' => (string) $this->serverId]
         );
         self::assertStringContainsString('Хранилище', (string) $overview->getBody());
+
+        self::$pdo?->prepare(
+            'UPDATE storage_health_current
+             SET sample_time = CURRENT_TIMESTAMP - INTERVAL \'1 hour\'
+             WHERE server_id = :id'
+        )->execute(['id' => $this->serverId]);
+        $stale = $controller->show(
+            $factory->createServerRequest(
+                'GET',
+                'http://localhost/servers/' . $this->serverId . '?tab=storage&period=24h'
+            ),
+            $responseFactory->createResponse(),
+            ['id' => (string) $this->serverId]
+        );
+        $staleHtml = (string) $stale->getBody();
+        self::assertSame(200, $stale->getStatusCode());
+        self::assertStringContainsString('Данные хранилища устарели', $staleHtml);
+        self::assertStringContainsString('Последнее известное состояние', $staleHtml);
+        self::assertStringNotContainsString('SMART накопителей', $staleHtml);
+        $staleOverview = $controller->show(
+            $factory->createServerRequest(
+                'GET',
+                'http://localhost/servers/' . $this->serverId . '?period=24h'
+            ),
+            $responseFactory->createResponse(),
+            ['id' => (string) $this->serverId]
+        );
+        self::assertStringContainsString('Данные хранилища устарели', (string) $staleOverview->getBody());
 
         self::$pdo?->prepare(
             "INSERT INTO alerts (server_id, kind, subject, severity, details)

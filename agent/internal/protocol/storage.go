@@ -16,10 +16,11 @@ const (
 )
 
 var (
-	storageReasonPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-	storageArrayPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
-	storageDevicePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
-	storageLevelPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,15}$`)
+	storageReasonPattern   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	storageArrayPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	storageDevicePattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
+	storageIdentityPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
+	storageLevelPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,15}$`)
 )
 
 var storageStatuses = map[string]bool{
@@ -67,6 +68,7 @@ type StorageMdHealth struct {
 // StorageArray is one parsed /proc/mdstat array.
 type StorageArray struct {
 	Name          string   `json:"name"`
+	ID            string   `json:"id,omitempty"`
 	Level         string   `json:"level"`
 	State         string   `json:"state"`
 	Health        string   `json:"health"`
@@ -88,6 +90,7 @@ type StorageSmartHealth struct {
 // StorageDevice is one bounded SMART device entry.
 type StorageDevice struct {
 	Device               string `json:"device"`
+	ID                   string `json:"id,omitempty"`
 	Kind                 string `json:"kind"`
 	Model                string `json:"model"`
 	Status               string `json:"status"`
@@ -140,6 +143,7 @@ func validStorageCollector(status, reason string) bool {
 
 func validStorageArray(array StorageArray) bool {
 	if !storageArrayPattern.MatchString(array.Name) ||
+		array.ID != "" && !storageIdentityPattern.MatchString(array.ID) ||
 		!storageLevelPattern.MatchString(array.Level) ||
 		!storageArrayStates[array.State] ||
 		!storageHealthStates[array.Health] ||
@@ -158,6 +162,7 @@ func validStorageArray(array StorageArray) bool {
 
 func validStorageDevice(device StorageDevice) bool {
 	if !storageDevicePattern.MatchString(device.Device) ||
+		device.ID != "" && !storageIdentityPattern.MatchString(device.ID) ||
 		!storageDeviceKinds[device.Kind] ||
 		!storageDeviceStates[device.Status] ||
 		len(device.Model) > 128 ||
@@ -180,7 +185,7 @@ func validStorageDevice(device StorageDevice) bool {
 	if device.NvmeCriticalWarning != nil && (*device.NvmeCriticalWarning < 0 || *device.NvmeCriticalWarning > 65535) {
 		return false
 	}
-	if device.NvmePercentageUsed != nil && (*device.NvmePercentageUsed < 0 || *device.NvmePercentageUsed > 100) {
+	if device.NvmePercentageUsed != nil && (*device.NvmePercentageUsed < 0 || *device.NvmePercentageUsed > 65535) {
 		return false
 	}
 	return true

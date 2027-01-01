@@ -35,6 +35,9 @@ func (collector *linuxCollector) collectMdRaid() protocol.StorageMdHealth {
 	}
 
 	arrays := parseMdstat(string(contents))
+	for index := range arrays {
+		arrays[index].ID = collector.mdArrayIdentity(arrays[index].Name)
+	}
 	status := "ok"
 	reason := ""
 	if len(arrays) == 0 {

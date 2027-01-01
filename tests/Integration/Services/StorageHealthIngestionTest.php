@@ -23,6 +23,7 @@ final class StorageHealthIngestionTest extends TestCase
     private int $serverId;
     private string $token;
     private MetricsIngestionService $ingestion;
+    private DateTimeImmutable $now;
 
     public static function setUpBeforeClass(): void
     {
@@ -43,6 +44,7 @@ final class StorageHealthIngestionTest extends TestCase
     protected function setUp(): void
     {
         self::$pdo?->beginTransaction();
+        $this->now = new DateTimeImmutable();
         $server = self::$pdo?->query(
             "INSERT INTO servers (name, agent_capabilities)
              VALUES ('storage-ingestion-server', '[]'::jsonb) RETURNING id"
@@ -85,7 +87,7 @@ final class StorageHealthIngestionTest extends TestCase
         );
         $envelope = $this->envelope(
             '60000000-0000-4000-8000-000000000001',
-            '2027-01-01T11:00:00Z',
+            $this->sampleTime(-60),
             $health
         );
 
@@ -121,7 +123,7 @@ final class StorageHealthIngestionTest extends TestCase
         ]);
         $this->ingestion->ingest($this->envelope(
             '60000000-0000-4000-8000-000000000010',
-            '2027-01-01T11:00:00Z',
+            $this->sampleTime(-300),
             $this->health('degraded', [$degradedArray], [$degradedDevice])
         ));
 
@@ -162,7 +164,7 @@ final class StorageHealthIngestionTest extends TestCase
         ]);
         $this->ingestion->ingest($this->envelope(
             '60000000-0000-4000-8000-000000000011',
-            '2027-01-01T11:05:00Z',
+            $this->sampleTime(-180),
             $this->health('failed', [$failedArray], [$failedDevice])
         ));
 
@@ -176,7 +178,7 @@ final class StorageHealthIngestionTest extends TestCase
 
         $this->ingestion->ingest($this->envelope(
             '60000000-0000-4000-8000-000000000012',
-            '2027-01-01T11:10:00Z',
+            $this->sampleTime(-60),
             $this->health(
                 'no_access',
                 [$this->arrayItem('md0', 'healthy')],
@@ -185,14 +187,14 @@ final class StorageHealthIngestionTest extends TestCase
         ));
 
         self::assertSame(
-            ['true', 'false'],
+            ['false', 'false'],
             self::$pdo?->query(
                 "SELECT
                     (SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'array:md0'),
                     (SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:sda')"
             )->fetch(PDO::FETCH_NUM)
         );
-        self::assertSame(1, (int) self::$pdo?->query(
+        self::assertSame(0, (int) self::$pdo?->query(
             "SELECT count(*) FROM notification_outbox WHERE event_type = 'storage_recovered'"
         )->fetchColumn());
         $current = (new StorageHealthService(self::$pdo))->current($this->serverId);
@@ -201,7 +203,7 @@ final class StorageHealthIngestionTest extends TestCase
 
         $this->ingestion->ingest($this->envelope(
             '60000000-0000-4000-8000-000000000013',
-            '2027-01-01T11:15:00Z',
+            $this->sampleTime(0),
             $this->health(
                 'ok',
                 [$this->arrayItem('md0', 'healthy')],
@@ -235,12 +237,12 @@ final class StorageHealthIngestionTest extends TestCase
         );
         $this->ingestion->ingest($this->envelope(
             '60000000-0000-4000-8000-000000000020',
-            '2027-01-01T12:00:00Z',
+            $this->sampleTime(-120),
             $degraded
         ));
         $this->ingestion->ingest($this->envelope(
             '60000000-0000-4000-8000-000000000021',
-            '2027-01-01T11:00:00Z',
+            $this->sampleTime(-300),
             $healthy
         ));
 
@@ -267,7 +269,7 @@ final class StorageHealthIngestionTest extends TestCase
         $this->ingestion->ingest(new MetricsEnvelope(
             2,
             '60000000-0000-4000-8000-000000000030',
-            new DateTimeImmutable('2027-01-01T11:00:00Z'),
+            $this->now->modify('-120 seconds'),
             $this->token,
             ['cpu_load' => 10],
             [],
@@ -288,7 +290,7 @@ final class StorageHealthIngestionTest extends TestCase
 
         $this->ingestion->ingest($this->envelope(
             '60000000-0000-4000-8000-000000000031',
-            '2027-01-01T11:01:00Z',
+            $this->sampleTime(-10),
             $this->health(
                 'no_access',
                 [],
@@ -307,7 +309,7 @@ final class StorageHealthIngestionTest extends TestCase
     {
         $this->ingestion->ingest($this->envelope(
             '60000000-0000-4000-8000-000000000040',
-            '2027-01-01T11:00:00Z',
+            $this->sampleTime(-120),
             $this->health(
                 'degraded',
                 [$this->arrayItem('md0', 'degraded', [
@@ -322,7 +324,7 @@ final class StorageHealthIngestionTest extends TestCase
         ));
         $this->ingestion->ingest($this->envelope(
             '60000000-0000-4000-8000-000000000041',
-            '2027-01-01T11:05:00Z',
+            $this->sampleTime(-60),
             $this->health(
                 'ok',
                 [$this->arrayItem('md0', 'healthy')],
@@ -332,8 +334,8 @@ final class StorageHealthIngestionTest extends TestCase
 
         $history = (new StorageHealthService(self::$pdo))->history(
             $this->serverId,
-            new DateTimeImmutable('2027-01-01T10:00:00Z'),
-            new DateTimeImmutable('2027-01-01T12:00:00Z'),
+            $this->now->modify('-1 hour'),
+            $this->now->modify('+1 hour'),
             10
         );
         self::assertCount(2, $history['items']);
@@ -349,12 +351,274 @@ final class StorageHealthIngestionTest extends TestCase
 
         $limited = (new StorageHealthService(self::$pdo))->history(
             $this->serverId,
-            new DateTimeImmutable('2027-01-01T10:00:00Z'),
-            new DateTimeImmutable('2027-01-01T12:00:00Z'),
+            $this->now->modify('-1 hour'),
+            $this->now->modify('+1 hour'),
             1
         );
         self::assertCount(1, $limited['items']);
         self::assertSame('ok', $limited['items'][0]['status']);
+    }
+
+    public function testStaleRecoveryIsIgnoredUntilFreshHealthySnapshotArrives(): void
+    {
+        $degraded = $this->health(
+            'degraded',
+            [$this->arrayItem('md0', 'degraded', [
+                'devices_total' => 2,
+                'devices_active' => 1,
+                'devices_failed' => 1,
+            ])],
+            [$this->deviceItem('sda', 'degraded', 'smart_attributes_warning')]
+        );
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000070',
+            $this->sampleTime(-4200),
+            $degraded
+        ));
+        self::assertSame(2, (int) self::$pdo?->query(
+            "SELECT count(*) FROM alerts WHERE kind = 'storage' AND resolved = FALSE"
+        )->fetchColumn());
+        $oldFailure = (new StorageHealthService(self::$pdo))->current($this->serverId, $this->now);
+        self::assertFalse($oldFailure['fresh']);
+        self::assertSame('stale', $oldFailure['freshness']);
+        self::assertSame('unknown', $oldFailure['status']);
+        self::assertSame('degraded', $oldFailure['last_known']['status']);
+        self::assertSame([], $oldFailure['smart']['devices']);
+
+        $healthy = $this->health(
+            'ok',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'healthy')]
+        );
+        // Newer than the failure but older than the freshness threshold: history/current
+        // may update, yet it must not be accepted as a reliable recovery.
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000071',
+            $this->sampleTime(-3600),
+            $healthy
+        ));
+        self::assertSame(2, (int) self::$pdo?->query(
+            "SELECT count(*) FROM alerts WHERE kind = 'storage' AND resolved = FALSE"
+        )->fetchColumn());
+        self::assertSame(0, (int) self::$pdo?->query(
+            "SELECT count(*) FROM notification_outbox WHERE event_type = 'storage_recovered'"
+        )->fetchColumn());
+        $stale = (new StorageHealthService(self::$pdo))->current($this->serverId, $this->now);
+        self::assertFalse($stale['fresh']);
+        self::assertSame('stale', $stale['freshness']);
+        self::assertSame('unknown', $stale['status']);
+        self::assertSame('ok', $stale['last_known']['status']);
+
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000072',
+            $this->sampleTime(-10),
+            $healthy
+        ));
+        self::assertSame(0, (int) self::$pdo?->query(
+            "SELECT count(*) FROM alerts WHERE kind = 'storage' AND resolved = FALSE"
+        )->fetchColumn());
+        self::assertSame(2, (int) self::$pdo?->query(
+            "SELECT count(*) FROM notification_outbox WHERE event_type = 'storage_recovered'"
+        )->fetchColumn());
+        $fresh = (new StorageHealthService(self::$pdo))->current($this->serverId, $this->now);
+        self::assertTrue($fresh['fresh']);
+        self::assertSame('ok', $fresh['status']);
+    }
+
+    public function testIncompleteUnknownOrPartialSnapshotsDoNotResolveActiveAlerts(): void
+    {
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000090',
+            $this->sampleTime(-60),
+            $this->health(
+                'degraded',
+                [$this->arrayItem('md0', 'healthy')],
+                [$this->deviceItem('sda', 'degraded', 'smart_attributes_warning')]
+            )
+        ));
+        self::assertSame('false', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:sda'"
+        )->fetchColumn());
+
+        $unknown = $this->health(
+            'unknown',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'unknown', 'smart_status_missing')]
+        );
+        $unknown['smart']['status'] = 'partial';
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000091',
+            $this->sampleTime(-30),
+            $unknown
+        ));
+        self::assertSame('false', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:sda'"
+        )->fetchColumn());
+
+        $partial = $this->health(
+            'partial',
+            [$this->arrayItem('md0', 'healthy')],
+            [$this->deviceItem('sda', 'healthy')]
+        );
+        $partial['smart']['status'] = 'partial';
+        $partial['smart']['reason'] = 'limit_reached';
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000093',
+            $this->sampleTime(-10),
+            $partial
+        ));
+        self::assertSame('false', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:sda'"
+        )->fetchColumn());
+
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000092',
+            $this->sampleTime(-5),
+            $this->health(
+                'ok',
+                [$this->arrayItem('md0', 'healthy')],
+                [$this->deviceItem('sda', 'healthy')]
+            )
+        ));
+        self::assertSame('true', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:sda'"
+        )->fetchColumn());
+    }
+
+    public function testMissingCurrentSnapshotKeepsActiveAlertAndHistory(): void
+    {
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000100',
+            $this->sampleTime(-60),
+            $this->health(
+                'failed',
+                [$this->arrayItem('md0', 'healthy')],
+                [$this->deviceItem('sda', 'failed', 'smart_status_failed')]
+            )
+        ));
+        self::$pdo?->exec('DELETE FROM storage_health_current WHERE server_id = ' . $this->serverId);
+
+        $current = (new StorageHealthService(self::$pdo))->current($this->serverId);
+        self::assertFalse($current['reported']);
+        self::assertFalse($current['fresh']);
+        self::assertSame('awaiting_data', $current['freshness']);
+        self::assertSame('unknown', $current['status']);
+        self::assertSame('false', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:sda'"
+        )->fetchColumn());
+        self::assertSame(1, $this->tableCount('storage_health_samples'));
+
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000101',
+            $this->sampleTime(-5),
+            $this->health(
+                'ok',
+                [$this->arrayItem('md0', 'healthy')],
+                [$this->deviceItem('sda', 'healthy')]
+            )
+        ));
+        self::assertSame('true', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:sda'"
+        )->fetchColumn());
+    }
+
+    public function testStableIdentityTracksRenameReplacementAndDisappearance(): void
+    {
+        $diskA = str_repeat('a', 32);
+        $diskB = str_repeat('b', 32);
+        $arrayA = str_repeat('c', 32);
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000080',
+            $this->sampleTime(-120),
+            $this->health(
+                'degraded',
+                [$this->arrayItem('md0', 'degraded', [
+                    'id' => $arrayA,
+                    'devices_total' => 2,
+                    'devices_active' => 1,
+                    'devices_failed' => 1,
+                ])],
+                [$this->deviceItem('sda', 'degraded', 'smart_attributes_warning', ['id' => $diskA])]
+            )
+        ));
+        self::assertSame(2, (int) self::$pdo?->query(
+            "SELECT count(*) FROM alerts WHERE kind = 'storage' AND resolved = FALSE"
+        )->fetchColumn());
+        self::assertSame('array:' . $arrayA, (string) self::$pdo?->query(
+            "SELECT subject FROM alerts WHERE kind = 'storage' AND subject LIKE 'array:%'"
+        )->fetchColumn());
+        self::assertSame('device:' . $diskA, (string) self::$pdo?->query(
+            "SELECT subject FROM alerts WHERE kind = 'storage' AND subject LIKE 'device:%'"
+        )->fetchColumn());
+
+        // A different physical disk appears at the same /dev/sda path while the
+        // array recovered. The old disk alert must not be falsely resolved.
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000081',
+            $this->sampleTime(-60),
+            $this->health(
+                'ok',
+                [$this->arrayItem('md1', 'healthy', ['id' => $arrayA])],
+                [$this->deviceItem('sda', 'healthy', '', ['id' => $diskB])]
+            )
+        ));
+        self::assertSame('true', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'array:" . $arrayA . "'"
+        )->fetchColumn());
+        self::assertSame('false', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:" . $diskA . "'"
+        )->fetchColumn());
+
+        // The same physical disk returns under another kernel name; its stable
+        // identity now matches and the alarm is explicitly recovered.
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000082',
+            $this->sampleTime(-30),
+            $this->health(
+                'ok',
+                [$this->arrayItem('md0', 'healthy', ['id' => $arrayA])],
+                [$this->deviceItem('sdb', 'healthy', '', ['id' => $diskA])]
+            )
+        ));
+        self::assertSame('true', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:" . $diskA . "'"
+        )->fetchColumn());
+
+        // Failure on another disk followed by its disappearance keeps the alarm
+        // active until reliable healthy telemetry for the same identity arrives.
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000083',
+            $this->sampleTime(-20),
+            $this->health(
+                'degraded',
+                [$this->arrayItem('md0', 'healthy', ['id' => $arrayA])],
+                [$this->deviceItem('sda', 'degraded', 'smart_attributes_warning', ['id' => $diskB])]
+            )
+        ));
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000084',
+            $this->sampleTime(-10),
+            $this->health(
+                'ok',
+                [$this->arrayItem('md1', 'healthy', ['id' => $arrayA])],
+                [$this->deviceItem('sdb', 'healthy', '', ['id' => $diskA])]
+            )
+        ));
+        self::assertSame('false', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:" . $diskB . "'"
+        )->fetchColumn());
+        $this->ingestion->ingest($this->envelope(
+            '60000000-0000-4000-8000-000000000085',
+            $this->sampleTime(-5),
+            $this->health(
+                'ok',
+                [$this->arrayItem('md1', 'healthy', ['id' => $arrayA])],
+                [$this->deviceItem('sda', 'healthy', '', ['id' => $diskB])]
+            )
+        ));
+        self::assertSame('true', (string) self::$pdo?->query(
+            "SELECT resolved::text FROM alerts WHERE kind = 'storage' AND subject = 'device:" . $diskB . "'"
+        )->fetchColumn());
     }
 
     /** @param list<array<string, mixed>> $arrays
@@ -391,6 +655,7 @@ final class StorageHealthIngestionTest extends TestCase
     {
         return array_replace([
             'name' => $name,
+            'id' => '',
             'level' => 'raid1',
             'state' => 'active',
             'health' => $health,
@@ -413,6 +678,7 @@ final class StorageHealthIngestionTest extends TestCase
     ): array {
         return array_replace([
             'device' => $device,
+            'id' => '',
             'kind' => 'sata',
             'model' => 'Disk A',
             'status' => $status,
@@ -448,6 +714,12 @@ final class StorageHealthIngestionTest extends TestCase
             [],
             $storageHealth
         );
+    }
+
+    private function sampleTime(int $offsetSeconds): string
+    {
+        return $this->now->modify(($offsetSeconds >= 0 ? '+' : '') . $offsetSeconds . ' seconds')
+            ->format('Y-m-d\TH:i:s\Z');
     }
 
     private function tableCount(string $table): int

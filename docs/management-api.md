@@ -216,7 +216,14 @@ compact history (period 1h, 6h, 24h, 7d or 30d; limit 1–100). Statuses
 distinguish healthy (`ok`/`healthy`), `degraded`, `failed`, `partial`,
 `no_access`, `unsupported`, `not_present` and `unknown`; old agents without
 storage reporting are returned as `unsupported`/`agent_unsupported` and are
-never presented as healthy. History keeps at most 60 days of raw snapshots.
+never presented as healthy. Current responses include `fresh`, `stale`,
+`freshness`, `reason`, `stale_after_seconds` and separate `last_known` data:
+stale snapshots, offline/inactive servers, capability loss and incomplete
+SMART telemetry never appear as current healthy state, while history remains
+available. Stable device/array `id` values are hashed identifiers (raw serial
+numbers are not returned); alert identity survives renames and does not falsely
+recover a replaced or disappeared disk. NVMe wear is reported without clamping
+values above 100. History keeps at most 60 days of raw snapshots.
 Deployment and schema details are in [Мониторинг RAID и SMART](storage-health.md).
 
 ## Agent and threshold management

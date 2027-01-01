@@ -67,7 +67,8 @@ Protocol v2 envelope должен содержать:
 - optional `services` — до 500 изменившихся состояний;
 - optional `storage_health` — bounded RAID/SMART снимок до 32 KiB (до 64
   массивов и 64 накопителей), с явными `unsupported`, `no_access`, `unknown`,
-  `degraded` и `failed` статусами; старые агенты его не отправляют.
+  `degraded` и `failed` статусами, необязательным хешированным stable id и
+  freshness/alert-правилами сервера; старые агенты его не отправляют.
 
 Повторная доставка одного sample не создаёт повторных rows, alerts или
 notifications. Запоздалый допустимый sample записывается в историю, но не
