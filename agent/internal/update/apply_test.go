@@ -197,6 +197,21 @@ func TestProtectCandidateCopiesIntoInstalledDirectory(t *testing.T) {
 	assertFileContents(t, candidate, "trusted")
 }
 
+func TestProtectCandidateRejectsSymlink(t *testing.T) {
+	directory := t.TempDir()
+	target := filepath.Join(directory, "target")
+	if err := os.WriteFile(target, []byte("trusted"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(directory, "update-staged")
+	if err := os.Symlink(target, staged); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := protectCandidate(staged, filepath.Join(directory, "agent")); err == nil {
+		t.Fatal("symlink staged update was accepted")
+	}
+}
+
 func TestWaitForTargetHealthRejectsOldVersionAndAcceptsTarget(t *testing.T) {
 	store := health.New(filepath.Join(t.TempDir(), "queue.json"))
 	if err := store.Write(health.Status{AgentVersion: "v0.4.2", State: "accepted"}); err != nil {

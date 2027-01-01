@@ -257,6 +257,12 @@ sudo journalctl -u mirvmon-agent-update.service -n 100 --no-pager
 sudo cat /var/lib/mirvmon-agent/update-state.json
 ```
 
+Незавершённая замена бинарника оставляет durable-журнал
+`/opt/mirvmon-agent/mirvmon-agent.update-transaction` и `.previous`; следующий
+запуск updater автоматически восстановит предыдущий бинарник или завершит уже
+подтверждённую транзакцию. Не удаляйте `.previous` и журнал вручную до
+диагностики.
+
 ### Однократное восстановление старого Linux-агента v0.4.5
 
 У `v0.4.5` локальный update state мог остаться в `awaiting_restart` уже после

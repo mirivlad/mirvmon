@@ -3,9 +3,12 @@
 package update
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -21,26 +24,54 @@ func platformApply(staged, installed string, _ int, targetVersion, healthPath st
 		return runLinuxAgentService("status")
 	}
 	return replaceExecutable(staged, installed, stop, restart, func() error {
-		return waitForTargetHealth(healthPath, targetVersion, 30*time.Second)
+		return waitForTargetHealth(healthPath, targetVersion, healthCheckTimeout)
 	}, stop)
 }
 
 func runLinuxAgentService(action string) error {
-	if linuxUsesSystemd() {
-		if action == "status" {
-			return exec.Command("systemctl", "is-active", "--quiet", "mirvmon-agent.service").Run()
-		}
-		return exec.Command("systemctl", action, "mirvmon-agent.service").Run()
-	}
+	return runLinuxAgentServiceCommand(
+		action,
+		linuxUsesSystemd(),
+		"/etc/init.d/mirvmon-agent",
+		exec.LookPath,
+		serviceCommandTimeout,
+	)
+}
 
-	const initScript = "/etc/init.d/mirvmon-agent"
-	if info, err := os.Stat(initScript); err == nil && !info.IsDir() {
-		return exec.Command(initScript, action).Run()
+func runLinuxAgentServiceCommand(
+	action string,
+	systemd bool,
+	initScript string,
+	lookPath func(string) (string, error),
+	timeout time.Duration,
+) error {
+	if systemd {
+		if action == "status" {
+			return runCommandWithTimeout(timeout, "systemctl", "is-active", "--quiet", "mirvmon-agent.service")
+		}
+		return runCommandWithTimeout(timeout, "systemctl", action, "mirvmon-agent.service")
 	}
-	if _, err := exec.LookPath("service"); err == nil {
-		return exec.Command("service", "mirvmon-agent", action).Run()
+	if info, err := os.Stat(initScript); err == nil && !info.IsDir() {
+		return runCommandWithTimeout(timeout, initScript, action)
+	}
+	if _, err := lookPath("service"); err == nil {
+		return runCommandWithTimeout(timeout, "service", "mirvmon-agent", action)
 	}
 	return errors.New("no supported Linux service manager found")
+}
+
+func runCommandWithTimeout(timeout time.Duration, name string, arguments ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, name, arguments...)
+	err := command.Run()
+	if err == nil {
+		return nil
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%s timed out after %s: %w", filepath.Base(name), timeout, ctx.Err())
+	}
+	return err
 }
 
 func linuxUsesSystemd() bool {

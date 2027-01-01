@@ -133,9 +133,16 @@ notifications. Запоздалый допустимый sample записыва
   identity, а файл — с manifest size и SHA-256;
 - Linux применяет замену root one-shot unit, Windows — trusted LocalSystem
   helper; config, token и metrics queue остаются неизменными;
-- startup/health failure восстанавливает `.previous`; успех подтверждается
-  новым metrics envelope с target version (либо более новой) и точным artifact; это подтверждение
-  завершает любую незакрытую стадию, включая ручную установку target version;
+- замена бинарника атомарна (без окна отсутствия installed path), сохраняет
+  `.previous` и durable-журнал `.update-transaction` с SHA-256 версий для
+  восстановления после crash/power loss; подтверждённая committed-транзакция не
+  откатывается, незавершённая восстанавливает `.previous`;
+- startup/health failure восстанавливает `.previous` атомарной заменой с
+  проверкой SHA-256 и отдельно сообщает ошибку перезапуска предыдущей службы;
+  проверка `version` и команды управления службой ограничены по времени; успех
+  подтверждается новым metrics envelope с target version (либо более новой) и
+  точным artifact; это подтверждение завершает любую незакрытую стадию, включая
+  ручную установку target version;
 - уже установленная target version не прерывает metrics cycle, а stale local
   update state переводится в terminal перед следующим обновлением;
 - при config poll устаревшая команда атомарно завершается только в состоянии
