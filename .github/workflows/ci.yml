@@ -405,7 +405,7 @@ jobs:
             --platforms linux/amd64,linux/arm64 \
             "$RUNNER_TEMP/layout-amd64" "$RUNNER_TEMP/layout-arm64" \
             > "$RUNNER_TEMP/combined.json"
-          python3 -c 'import json,sys; combined=json.load(open(sys.argv[1])); expected=[json.load(open(p)) for p in sys.argv[2:]]; assert set(combined["platforms"]) == {"linux/amd64", "linux/arm64"}; assert all(combined["platforms"][pl] == info["platforms"][pl] for e in expected for pl, info in e["platforms"].items()); assert all(combined["top_digest"] != e["top_digest"] for e in expected)' \
+          python3 -c 'import json,sys; combined=json.load(open(sys.argv[1])); expected=[json.load(open(p)) for p in sys.argv[2:]]; assert set(combined["platforms"]) == {"linux/amd64", "linux/arm64"}; assert all(combined["platforms"][pl] == info for e in expected for pl, info in e["platforms"].items()); assert all(combined["top_digest"] != e["top_digest"] for e in expected)' \
             "$RUNNER_TEMP/combined.json" "$RUNNER_TEMP/platforms/amd64-reinspected.json" "$RUNNER_TEMP/platforms/arm64-reinspected.json"
 
       - name: Install Trivy and crane
