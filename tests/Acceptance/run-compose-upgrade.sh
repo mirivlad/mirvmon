@@ -649,7 +649,9 @@ echo "ok - lock timeout attempt failed closed (exit $lock_timeout_rc)"
 assert_file_contains "lock timeout diagnosis" \
     "timed out waiting for a database lock" "$workdir/lock-timeout.log"
 assert_file_contains "lock timeout rollback diagnosis" \
-    "rolled back" "$workdir/lock-timeout.log"
+    "rolled the statement back" "$workdir/lock-timeout.log"
+assert_file_contains "lock timeout observed state diagnosis" \
+    "Observed installed extension version after failure: 2.28.3." "$workdir/lock-timeout.log"
 assert_eq "extension unchanged after lock timeout" "2.28.3" \
     "$(container_db_query "$neg_db" "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb';")"
 assert_eq "marker unchanged after lock timeout" "safe" \

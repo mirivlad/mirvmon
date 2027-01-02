@@ -40,6 +40,22 @@ final class TimescaleDbUpgradeContractTest extends TestCase
         self::assertStringContainsString('lock_timeout', $upgrader);
         self::assertStringContainsString('statement_timeout', $upgrader);
         self::assertStringContainsString('pg_extension_update_paths', $upgrader);
+        self::assertStringContainsString('observeInstalledVersion', $upgrader);
+        self::assertStringContainsString('server_version_num', $upgrader);
+
+        $policy = (string) file_get_contents(
+            $this->root . '/src/Database/TimescaleDbExtensionUpgradePolicy.php'
+        );
+        self::assertStringContainsString('SUPPORTED_POSTGRES_MAJOR = 17', $policy);
+        self::assertStringContainsString('SUPPORTED_TIMESCALE_LINE', $policy);
+        self::assertStringContainsString('outside the supported', $policy);
+
+        $diagnostics = (string) file_get_contents(
+            $this->root . '/src/Database/TimescaleDbExtensionUpgradeDiagnostics.php'
+        );
+        self::assertStringContainsString('outcome of ALTER', $diagnostics);
+        self::assertStringContainsString('no rollback is assumed', $diagnostics);
+        self::assertStringContainsString('Observed installed extension version after failure', $diagnostics);
     }
 
     public function testComposeAcceptanceCoversRealUpgradeAndNegativePaths(): void
@@ -87,6 +103,7 @@ final class TimescaleDbUpgradeContractTest extends TestCase
         self::assertStringContainsString('separate fresh database session', $dockerReadme);
         self::assertStringContainsString('fails closed', $dockerReadme);
         self::assertStringContainsString('external PostgreSQL/TimescaleDB', $dockerReadme);
+        self::assertStringContainsString('PostgreSQL 17 with TimescaleDB 2.28.x', $dockerReadme);
         self::assertStringContainsString('pre-upgrade backup', $dockerReadme);
         self::assertStringContainsString(
             'extension downgrades in place are not supported',
@@ -100,6 +117,7 @@ final class TimescaleDbUpgradeContractTest extends TestCase
         $install = (string) file_get_contents($this->root . '/INSTALL.md');
         self::assertStringContainsString('автоматически проверяет установленную версию', $install);
         self::assertStringContainsString('внешней PostgreSQL/TimescaleDB', $install);
+        self::assertStringContainsString('PostgreSQL 17 + TimescaleDB 2.28.x', $install);
         self::assertStringContainsString('in-place downgrade', $install);
 
         $security = (string) file_get_contents($this->root . '/docs/docker-image-security.md');

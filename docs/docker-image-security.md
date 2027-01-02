@@ -181,7 +181,10 @@ Pinned digest `timescale/timescaledb:2.28.5-pg17@sha256:0851c38001aa5468ff0534a4
 истечением 2027-03-31; любой новый C/H/KEV или просроченное исключение валит
 job. Raw-отчёт и таблица всех 51 C/H CVE ниже.
 
-Автоматическое обновление расширения проверено реальным изолированным Compose
+Автоматическое обновление расширения ограничено поддерживаемой матрицей
+PostgreSQL 17 + TimescaleDB 2.28.x (pinned `2.28.5-pg17`); другие major-версии
+PostgreSQL и линии TimescaleDB (например 2.32.x или 3.0.0) отклоняются до SQL и
+миграций с actionable диагностикой. Проверено реальным изолированным Compose
 сценарием `tests/Acceptance/run-compose-upgrade.sh` (CI job `container`):
 старый образ приложения v0.11.0 и pinned PostgreSQL 17.10 / TimescaleDB 2.28.3
 на непустом persistent volume с реальными hypertables, данными, continuous

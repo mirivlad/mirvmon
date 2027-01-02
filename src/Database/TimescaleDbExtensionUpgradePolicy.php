@@ -10,10 +10,15 @@ final class TimescaleDbExtensionUpgradePolicy
     public const ACTION_INSTALL_BY_MIGRATION = 'install_by_migration';
     public const ACTION_UPDATE = 'update';
 
+    public const SUPPORTED_POSTGRES_MAJOR = 17;
+    public const SUPPORTED_TIMESCALE_LINE = '2.28';
+    private const SUPPORTED_TIMESCALE_PATTERN = '/^2\.28\.\d+$/';
+
     /**
      * @return array{action: string, installedVersion: ?string, targetVersion: string}
      */
     public function decide(
+        int $postgresMajorVersion,
         ?string $installedVersion,
         ?string $availableDefaultVersion,
         string $currentRole,
@@ -21,15 +26,30 @@ final class TimescaleDbExtensionUpgradePolicy
         bool $canAlterExtension,
         bool $updatePathExists
     ): array {
+        if ($postgresMajorVersion !== self::SUPPORTED_POSTGRES_MAJOR) {
+            throw new TimescaleDbExtensionUpgradeException(sprintf(
+                'PostgreSQL major version %d is not supported by automatic TimescaleDB extension '
+                . 'upgrade; the supported matrix is PostgreSQL %d with TimescaleDB %s.x (official '
+                . 'pinned image TimescaleDB 2.28.5-pg17). No changes were applied. Use the pinned '
+                . 'Compose database image, or upgrade an external database manually according to '
+                . 'the DBA procedure before starting the app.',
+                $postgresMajorVersion,
+                self::SUPPORTED_POSTGRES_MAJOR,
+                self::SUPPORTED_TIMESCALE_LINE
+            ));
+        }
+
         if ($availableDefaultVersion === null || trim($availableDefaultVersion) === '') {
             throw new TimescaleDbExtensionUpgradeException(
                 'TimescaleDB extension is not available on this PostgreSQL server. '
-                . 'Use the pinned official TimescaleDB 2.28.5-pg17 database image for Compose, '
+                . 'The supported matrix is PostgreSQL 17 with TimescaleDB 2.28.x and the pinned '
+                . 'official image TimescaleDB 2.28.5-pg17. Use the pinned Compose database image, '
                 . 'or install the matching TimescaleDB extension on the external database.'
             );
         }
 
         $targetVersion = self::validateVersion($availableDefaultVersion, 'available default');
+        self::assertSupportedTimescaleVersion($targetVersion, 'available default');
         if ($installedVersion === null || trim($installedVersion) === '') {
             return [
                 'action' => self::ACTION_INSTALL_BY_MIGRATION,
@@ -39,6 +59,7 @@ final class TimescaleDbExtensionUpgradePolicy
         }
 
         $installed = self::validateVersion($installedVersion, 'installed');
+        self::assertSupportedTimescaleVersion($installed, 'installed');
         if ($installed === $targetVersion) {
             return [
                 'action' => self::ACTION_UP_TO_DATE,
@@ -103,5 +124,22 @@ final class TimescaleDbExtensionUpgradePolicy
         }
 
         return $trimmed;
+    }
+
+    private static function assertSupportedTimescaleVersion(string $version, string $label): void
+    {
+        if (preg_match(self::SUPPORTED_TIMESCALE_PATTERN, $version) !== 1) {
+            throw new TimescaleDbExtensionUpgradeException(sprintf(
+                '%s TimescaleDB extension version %s is outside the supported %s.x line '
+                . '(PostgreSQL %d; official pinned image TimescaleDB 2.28.5-pg17). Automatic '
+                . 'update is not attempted and no changes were applied. Use the pinned Compose '
+                . 'database image, or upgrade an external database manually according to the DBA '
+                . 'procedure.',
+                ucfirst($label),
+                $version,
+                self::SUPPORTED_TIMESCALE_LINE,
+                self::SUPPORTED_POSTGRES_MAJOR
+            ));
+        }
     }
 }

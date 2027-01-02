@@ -76,6 +76,7 @@ final class TimescaleDbExtensionUpgrader
         }
 
         $decision = $this->policy->decide(
+            $state['postgresMajorVersion'],
             $state['installedVersion'],
             $state['availableDefaultVersion'],
             $state['currentRole'],
@@ -108,6 +109,7 @@ final class TimescaleDbExtensionUpgrader
 
     /**
      * @return array{
+     *     postgresMajorVersion: int,
      *     installedVersion: ?string,
      *     availableDefaultVersion: ?string,
      *     currentRole: string,
@@ -120,7 +122,8 @@ final class TimescaleDbExtensionUpgrader
     {
         $role = $pdo->query(
             "SELECT current_user::text AS current_role,
-                    current_setting('is_superuser') AS is_superuser"
+                    current_setting('is_superuser') AS is_superuser,
+                    current_setting('server_version_num') AS server_version_num"
         )?->fetch(PDO::FETCH_ASSOC);
         if (!is_array($role)) {
             throw new TimescaleDbExtensionUpgradeException(
@@ -129,6 +132,18 @@ final class TimescaleDbExtensionUpgrader
         }
         $currentRole = (string) $role['current_role'];
         $isSuperuser = (string) $role['is_superuser'] === 'on';
+        $serverVersionNumber = filter_var(
+            trim((string) ($role['server_version_num'] ?? '')),
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]]
+        );
+        if ($serverVersionNumber === false) {
+            throw new TimescaleDbExtensionUpgradeException(
+                'could not determine the PostgreSQL server major version for the TimescaleDB '
+                . 'upgrade.'
+            );
+        }
+        $postgresMajorVersion = intdiv((int) $serverVersionNumber, 10000);
 
         $extension = $pdo->query(
             "SELECT e.extversion,
@@ -148,6 +163,7 @@ final class TimescaleDbExtensionUpgrader
 
         if (!is_array($extension)) {
             return [
+                'postgresMajorVersion' => $postgresMajorVersion,
                 'installedVersion' => null,
                 'availableDefaultVersion' => $availableDefaultVersion,
                 'currentRole' => $currentRole,
@@ -183,6 +199,7 @@ final class TimescaleDbExtensionUpgrader
         }
 
         return [
+            'postgresMajorVersion' => $postgresMajorVersion,
             'installedVersion' => $installedVersion,
             'availableDefaultVersion' => $availableDefaultVersion,
             'currentRole' => $currentRole,
@@ -201,7 +218,15 @@ final class TimescaleDbExtensionUpgrader
         // ALTER EXTENSION must be the first SQL command in a fresh session.
         // lock_timeout and statement_timeout are supplied through libpq startup
         // options (DSN) so no SET/SELECT command loads the old extension first.
-        $session = ($this->connect)();
+        try {
+            $session = ($this->connect)();
+        } catch (PDOException $exception) {
+            throw TimescaleDbExtensionUpgradeDiagnostics::connectionFailure(
+                self::sqlState($exception),
+                self::sanitize($exception->getMessage())
+            );
+        }
+
         $phase = 'alter';
         try {
             $session->exec(
@@ -212,13 +237,12 @@ final class TimescaleDbExtensionUpgrader
                 "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'"
             )?->fetchColumn();
             if ($actual !== $targetVersion) {
-                throw new TimescaleDbExtensionUpgradeException(sprintf(
-                    'TimescaleDB extension upgrade to %s did not produce the expected version '
-                    . '(found %s). The ALTER EXTENSION transaction was not partially committed; '
-                    . 'inspect database logs and retry startup/redeploy.',
+                throw TimescaleDbExtensionUpgradeDiagnostics::verificationFailure(
                     $targetVersion,
-                    is_string($actual) ? $actual : 'unknown'
-                ));
+                    is_string($actual) && $actual !== '' ? $actual : null,
+                    null,
+                    ''
+                );
             }
 
             return sprintf(
@@ -229,84 +253,40 @@ final class TimescaleDbExtensionUpgrader
         } catch (TimescaleDbExtensionUpgradeException $exception) {
             throw $exception;
         } catch (PDOException $exception) {
-            throw self::translateAlterFailure(
-                $exception,
-                $phase,
+            $observedVersion = $this->observeInstalledVersion();
+            if ($phase === 'verify') {
+                throw TimescaleDbExtensionUpgradeDiagnostics::verificationFailure(
+                    $targetVersion,
+                    $observedVersion,
+                    self::sqlState($exception),
+                    self::sanitize($exception->getMessage())
+                );
+            }
+
+            throw TimescaleDbExtensionUpgradeDiagnostics::alterFailure(
+                self::sqlState($exception),
+                self::sanitize($exception->getMessage()),
                 $installedVersion,
                 $targetVersion,
                 $currentRole,
-                $extensionOwner
+                $extensionOwner,
+                $observedVersion
             );
         }
     }
 
-    private static function translateAlterFailure(
-        PDOException $exception,
-        string $phase,
-        string $installedVersion,
-        string $targetVersion,
-        string $currentRole,
-        string $extensionOwner
-    ): TimescaleDbExtensionUpgradeException {
-        $sqlState = self::sqlState($exception);
-        $detail = self::sanitize($exception->getMessage());
+    private function observeInstalledVersion(): ?string
+    {
+        try {
+            $pdo = ($this->connect)();
+            $version = $pdo->query(
+                "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'"
+            )?->fetchColumn();
 
-        if ($phase === 'alter' && $sqlState === '55P03') {
-            return new TimescaleDbExtensionUpgradeException(sprintf(
-                'timed out waiting for a database lock while updating TimescaleDB extension %s -> '
-                . '%s. The ALTER EXTENSION transaction was rolled back and no partial update was '
-                . 'committed; another MirvMon instance may be upgrading or a long-running query '
-                . 'holds a lock. Retry startup/redeploy (raise TIMESCALEDB_UPGRADE_LOCK_TIMEOUT_MS '
-                . 'if a normal upgrade needs more time).',
-                $installedVersion,
-                $targetVersion
-            ));
+            return is_string($version) && $version !== '' ? $version : null;
+        } catch (Throwable) {
+            return null;
         }
-
-        if ($phase === 'alter' && $sqlState === '57014') {
-            return new TimescaleDbExtensionUpgradeException(sprintf(
-                'timed out while updating TimescaleDB extension %s -> %s. The ALTER EXTENSION '
-                . 'transaction was rolled back and no partial update was committed; check database '
-                . 'load, raise TIMESCALEDB_UPGRADE_STATEMENT_TIMEOUT_MS if needed, then retry '
-                . 'startup/redeploy.',
-                $installedVersion,
-                $targetVersion
-            ));
-        }
-
-        if (in_array($sqlState, ['40001', '40P01'], true)) {
-            return new TimescaleDbExtensionUpgradeException(sprintf(
-                'concurrent database activity interrupted TimescaleDB extension update %s -> %s '
-                . '(SQLSTATE %s). The transaction was rolled back without partial migration; retry '
-                . 'startup/redeploy.',
-                $installedVersion,
-                $targetVersion,
-                $sqlState
-            ));
-        }
-
-        if ($sqlState === '42501') {
-            return new TimescaleDbExtensionUpgradeException(sprintf(
-                'database role "%s" cannot update extension "timescaledb" (extension owner: "%s"): '
-                . 'the role must own the extension or be a superuser. Run ALTER EXTENSION '
-                . 'timescaledb UPDATE as the extension owner or a superuser, or connect the '
-                . 'application with the extension-owning role from the supported Compose setup, '
-                . 'then restart. No changes were applied.',
-                $currentRole,
-                $extensionOwner
-            ));
-        }
-
-        return new TimescaleDbExtensionUpgradeException(sprintf(
-            'updating TimescaleDB extension %s -> %s failed and was rolled back (SQLSTATE %s): %s. '
-            . 'Existing extension version and data were not partially migrated; fix the database '
-            . 'error and retry startup/redeploy. Do not delete the volume or edit pg_extension '
-            . 'manually.',
-            $installedVersion,
-            $targetVersion,
-            $sqlState,
-            $detail
-        ));
     }
 
     private static function millisecondsFromEnvironment(

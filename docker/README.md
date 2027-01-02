@@ -162,15 +162,20 @@ migration or HTTP/worker start occurs.
 
 For an external PostgreSQL/TimescaleDB server (not the Compose `db` service),
 install the matching server/extension binaries using your DBA procedure and
-take a backup first. The app role must own the extension or be a superuser;
-otherwise run `ALTER EXTENSION timescaledb UPDATE;` once as the extension
-owner/superuser before starting the app, or use that owner role for the
-one-time database upgrade. Do not grant broad privileges to the application
-role just to avoid this step. On any upgrade error, keep the existing volume
-and data; inspect the diagnostic and database logs, and restore the
-pre-upgrade backup into the previous compatible stack if you need to roll back.
-TimescaleDB/PostgreSQL extension downgrades in place are not supported; do not
-attempt a binary/extension downgrade on the existing volume. Acceptance
+take a backup first. Automatic startup upgrade is intentionally restricted to
+the supported matrix PostgreSQL 17 with TimescaleDB 2.28.x (the official pinned
+Compose image is TimescaleDB 2.28.5-pg17); an external server on another
+PostgreSQL major version or TimescaleDB line fails closed before migrations and
+must be upgraded by the DBA procedure instead of relying on an arbitrary
+cross-line extension update. The app role must own the extension or be a
+superuser; otherwise run `ALTER EXTENSION timescaledb UPDATE;` once as the
+extension owner/superuser before starting the app, or use that owner role for
+the one-time database upgrade. Do not grant broad privileges to the
+application role just to avoid this step. On any upgrade error, keep the
+existing volume and data; inspect the diagnostic and database logs, and restore
+the pre-upgrade backup into the previous compatible stack if you need to roll
+back. TimescaleDB/PostgreSQL extension downgrades in place are not supported;
+do not attempt a binary/extension downgrade on the existing volume. Acceptance
 coverage: `tests/Acceptance/run-compose-upgrade.sh` exercises the real Compose
 v0.11.0/TimescaleDB 2.28.3 -> 2.28.5 redeploy and its negative cases, and
 `tests/Acceptance/run-db-upgrade.sh` covers the lower-level database upgrade.
