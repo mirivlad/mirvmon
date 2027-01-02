@@ -1,3 +1,4 @@
+import json
 import os
 import stat
 import sys
@@ -102,6 +103,52 @@ class OciLayoutTests(unittest.TestCase):
                 [self.root / "amd64"],
                 ["linux/amd64", "linux/arm64"],
                 self.root / "short",
+            )
+
+    def test_extract_platform_layout_preserves_exact_platform_blobs_metadata(self):
+        build_layout(self.root / "amd64", platform="linux/amd64")
+        build_layout(
+            self.root / "arm64",
+            platform="linux/arm64",
+            layer_data=b"arm-layer",
+        )
+        combined = oci_image.combine_layouts(
+            [self.root / "amd64", self.root / "arm64"],
+            ["linux/amd64", "linux/arm64"],
+            self.root / "combined",
+        )
+        for platform in ("linux/amd64", "linux/arm64"):
+            extracted = self.root / f"extract-{platform.replace('/', '-')}"
+            result = oci_image.extract_platform_layout(
+                self.root / "combined", platform, extracted
+            )
+            self.assertNotEqual(result["top_digest"], combined["top_digest"])
+            self.assertEqual(
+                result["platforms"][platform],
+                combined["platforms"][platform],
+            )
+            inspected = oci_image.analyze_layout(extracted, [platform])
+            self.assertEqual(inspected["top_digest"], result["top_digest"])
+            index = json.loads((extracted / "index.json").read_text(encoding="utf-8"))
+            top_digest = index["manifests"][0]["digest"].split(":", 1)[1]
+            top = json.loads(
+                (extracted / "blobs" / "sha256" / top_digest).read_text(
+                    encoding="utf-8"
+                )
+            )
+            found_platforms = [
+                f"{item['platform']['os']}/{item['platform']['architecture']}"
+                for item in top["manifests"]
+            ]
+            self.assertIn(platform, found_platforms)
+            self.assertEqual(
+                len([item for item in found_platforms if item == platform]), 1
+            )
+            other = "linux/arm64" if platform == "linux/amd64" else "linux/amd64"
+            self.assertNotIn(other, found_platforms)
+        with self.assertRaises(oci_image.OciError):
+            oci_image.extract_platform_layout(
+                self.root / "combined", "linux/s390x", self.root / "missing"
             )
 
     def _fake_crane(self, *, digest: str, manifest_path: Path, mode: int = 0o755) -> Path:

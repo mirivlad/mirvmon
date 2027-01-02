@@ -30,12 +30,16 @@ class PublishImageTests(unittest.TestCase):
         self.scan_script = self.root / "fake-scan.sh"
         self.scan_script.write_text(
             "#!/usr/bin/env bash\n"
+            "if [ -n \"${TRIVY_INPUT:-}\" ]; then test -f \"$TRIVY_INPUT/index.json\" || exit 3; fi\n"
             "printf '%s|%s|%s|%s|%s\\n' \"$*\" \"${TRIVY_IMAGE_SRC:-}\" "
             "\"${TRIVY_INPUT:-}\" \"${EXPECTED_ARTIFACT:-}\" "
             "\"${EXPECTED_IMAGE_IDS_FILE:-}\" >> \"$FAKE_SCAN_LOG\"\n"
             "phase=local\n"
             "if [ \"${TRIVY_IMAGE_SRC:-}\" = \"remote\" ]; then phase=remote; fi\n"
             "if [ \"${FAKE_SCAN_FAIL:-}\" = \"$phase\" ]; then exit 1; fi\n"
+            "if [ -n \"${FAKE_SCAN_FAIL_CONTAINS:-}\" ]; then\n"
+            "  case \"$*\" in *\"$FAKE_SCAN_FAIL_CONTAINS\"*) exit 1;; esac\n"
+            "fi\n"
             "exit 0\n",
             encoding="utf-8",
         )
@@ -114,13 +118,18 @@ class PublishImageTests(unittest.TestCase):
         result = self.run_publish()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         lines = self.scan_log.read_text().splitlines()
-        self.assertEqual(len(lines), 2)
-        local_fields = lines[0].split("|")
-        remote_fields = lines[1].split("|")
-        self.assertEqual(local_fields[0], f"{self.layout} linux/amd64 linux/arm64")
-        self.assertEqual(local_fields[1], "")
-        self.assertEqual(local_fields[2], str(self.layout))
-        self.assertEqual(local_fields[3], str(self.layout))
+        self.assertEqual(len(lines), 3)
+        local_fields = [lines[0].split("|"), lines[1].split("|")]
+        remote_fields = lines[2].split("|")
+        for fields, platform in zip(
+            local_fields, ("linux/amd64", "linux/arm64")
+        ):
+            self.assertEqual(fields[0], f"{fields[2]} {platform}")
+            self.assertEqual(fields[1], "")
+            self.assertEqual(fields[2], fields[3])
+            self.assertNotEqual(fields[2], str(self.layout))
+            self.assertTrue(fields[2].endswith(platform.replace("/", "-")))
+        self.assertNotEqual(local_fields[0][2], local_fields[1][2])
         self.assertEqual(remote_fields[1], "remote")
         self.assertEqual(remote_fields[2], "")
         self.assertEqual(
@@ -141,6 +150,13 @@ class PublishImageTests(unittest.TestCase):
     def test_local_scan_failure_prevents_public_push(self):
         result = self.run_publish({"FAKE_SCAN_FAIL": "local"})
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.crane_state.exists())
+        self.assertFalse(self.digest_out.exists())
+
+    def test_second_platform_local_scan_failure_prevents_public_push(self):
+        result = self.run_publish({"FAKE_SCAN_FAIL_CONTAINS": "linux/arm64"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.scan_log.read_text().splitlines()), 2)
         self.assertFalse(self.crane_state.exists())
         self.assertFalse(self.digest_out.exists())
 

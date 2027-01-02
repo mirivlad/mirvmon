@@ -223,6 +223,87 @@ def analyze_layout(layout: Path, expected_platforms: list[str]) -> dict[str, Any
     }
 
 
+def extract_platform_layout(layout: Path, platform: str, output: Path) -> dict[str, Any]:
+    """Derive an exact single-platform OCI layout from a combined layout.
+
+    Trivy ignores ``--platform`` for multi-platform OCI layout directories and
+    scans the first manifest. Scanning per-platform sub-layouts built from the
+    same verified blobs avoids that ambiguity without rebuilding the image.
+    """
+    layout = Path(layout)
+    output = Path(output)
+    normalized = parse_platforms([platform])[0]
+    source_info = analyze_layout(layout, [])
+    if normalized not in source_info["platforms"]:
+        raise OciError(f"platform {normalized} not found in {layout}")
+    target_manifest = source_info["platforms"][normalized]["manifest_digest"]
+    index = json.loads((layout / "index.json").read_text(encoding="utf-8"))
+    top = _load_json_blob(layout, index["manifests"][0])
+    selected: list[dict[str, Any]] = []
+    platform_manifests = 0
+    for descriptor in top.get("manifests", []):
+        if not isinstance(descriptor, dict):
+            raise OciError("OCI index manifest descriptor must be an object")
+        descriptor_platform = _platform_string(descriptor.get("platform"))
+        annotations = descriptor.get("annotations") or {}
+        if descriptor_platform == normalized:
+            selected.append(descriptor)
+            platform_manifests += 1
+            continue
+        if (
+            annotations.get("vnd.docker.reference.type") == "attestation-manifest"
+            and annotations.get("vnd.docker.reference.digest") == target_manifest
+        ):
+            selected.append(descriptor)
+    if platform_manifests != 1:
+        raise OciError(
+            f"expected one image manifest for {normalized} in {layout}, "
+            f"found {platform_manifests}"
+        )
+
+    if output.exists():
+        shutil.rmtree(output)
+    (output / "blobs" / "sha256").mkdir(parents=True)
+    (output / "oci-layout").write_text(
+        '{"imageLayoutVersion":"1.0.0"}', encoding="utf-8"
+    )
+    for blob in (layout / "blobs" / "sha256").iterdir():
+        if not blob.is_file():
+            continue
+        _digest_hex("sha256:" + blob.name)
+        destination = output / "blobs" / "sha256" / blob.name
+        try:
+            os.link(blob, destination)
+        except OSError:
+            shutil.copyfile(blob, destination)
+    top_index = {
+        "schemaVersion": 2,
+        "mediaType": INDEX_MEDIA,
+        "manifests": selected,
+    }
+    top_bytes = json.dumps(top_index, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    top_digest = _sha256(top_bytes)
+    (output / "blobs" / "sha256" / _digest_hex(top_digest)).write_bytes(top_bytes)
+    index_payload = {
+        "schemaVersion": 2,
+        "mediaType": INDEX_MEDIA,
+        "manifests": [
+            {
+                "mediaType": INDEX_MEDIA,
+                "digest": top_digest,
+                "size": len(top_bytes),
+            }
+        ],
+    }
+    (output / "index.json").write_text(
+        json.dumps(index_payload, indent=2) + "\n", encoding="utf-8"
+    )
+    result = analyze_layout(output, [normalized])
+    if result["platforms"][normalized] != source_info["platforms"][normalized]:
+        raise OciError(f"extracted platform metadata mismatch for {normalized}")
+    return result
+
+
 def combine_layouts(layouts: list[Path], platforms: list[str], output: Path) -> dict[str, Any]:
     expected = parse_platforms(platforms)
     if len(layouts) != len(expected):

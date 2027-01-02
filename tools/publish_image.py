@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from oci_image import (  # noqa: E402
     OciError,
     analyze_layout,
+    extract_platform_layout,
     parse_platforms,
     verify_remote_layout,
 )
@@ -79,16 +80,26 @@ def main(argv: list[str] | None = None) -> int:
             metadata_file.write_text(
                 json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
             )
-            run_scan(
-                args.scan_script,
-                str(layout),
-                platforms,
-                metadata_file=metadata_file,
-                profile=args.profile,
-                exceptions=args.exceptions,
-                layout=layout,
-                remote=False,
-            )
+            for platform in platforms:
+                platform_layout = Path(tmp) / "platforms" / platform.replace("/", "-")
+                platform_metadata = extract_platform_layout(
+                    layout, platform, platform_layout
+                )
+                if (
+                    platform_metadata["platforms"][platform]
+                    != metadata["platforms"][platform]
+                ):
+                    raise OciError(f"extracted OCI metadata mismatch for {platform}")
+                run_scan(
+                    args.scan_script,
+                    str(platform_layout),
+                    [platform],
+                    metadata_file=metadata_file,
+                    profile=args.profile,
+                    exceptions=args.exceptions,
+                    layout=platform_layout,
+                    remote=False,
+                )
             remote_ref = f"{args.image}@{top_digest}"
             print(f"==> Pushing verified OCI layout by digest: {remote_ref}")
             push = subprocess.run(

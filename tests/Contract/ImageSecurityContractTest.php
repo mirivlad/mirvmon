@@ -106,6 +106,7 @@ final class ImageSecurityContractTest extends TestCase
         self::assertStringContainsString('contents: write', $release);
 
         $publisher = (string) file_get_contents($this->root . '/tools/publish_image.py');
+        self::assertStringContainsString('extract_platform_layout', $publisher);
         $localScan = strpos($publisher, 'remote=False');
         $push = strpos($publisher, '"push", str(layout), remote_ref');
         $remoteVerify = strpos($publisher, 'verify_remote_layout(');
