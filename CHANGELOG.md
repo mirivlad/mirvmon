@@ -6,7 +6,7 @@ Git history. Until a release tag is created, current work stays under
 
 ## Unreleased
 
-- Harden native-agent self-update: atomically replace the installed executable without a missing-binary window, persist a SHA-256 transaction journal for crash/power-loss recovery on Linux and Windows, verify and report rollback file restoration separately from old-service restart failures, and bound version checks and service-management commands by timeouts.
+- Harden native-agent self-update: atomically replace the installed executable without a missing-binary window, persist a SHA-256 transaction journal before stopping the service, add a stable trusted `recover-update` helper invoked by Linux update launcher/SysV/boot unit and Windows watchdog/SCM recovery actions/boot task, retain the journal and update state until the old service is confirmed, report rollback file restoration separately from old-service restart failures, and bound version checks/service commands with process-group cleanup.
 - Add Linux MD RAID and SMART (ATA/SAS/NVMe) storage health monitoring via optional `smartctl` JSON and `/proc/mdstat`, with explicit unknown/unsupported/no-access states, configurable polling, bounded timeouts and unchanged old-agent compatibility.
 - Add storage health UI tab, overview summary, bounded history, management REST/MCP read endpoints, storage alerts with notifications, and migration 042.
 - Add 60/61 management MCP/REST operation counts and OpenAPI schemas for the new storage endpoints.

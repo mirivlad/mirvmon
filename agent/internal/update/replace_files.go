@@ -19,10 +19,8 @@ func createExecutableBackup(installed, backup string, replaceFile func(string, s
 	if err := os.Remove(temporary); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.Link(installed, temporary); err != nil {
-		if err := copyExecutableFile(installed, temporary, info.Mode().Perm()); err != nil {
-			return err
-		}
+	if err := copyExecutableFile(installed, temporary, info.Mode().Perm()); err != nil {
+		return err
 	}
 	cleanup := true
 	defer func() {
@@ -30,9 +28,8 @@ func createExecutableBackup(installed, backup string, replaceFile func(string, s
 			_ = os.Remove(temporary)
 		}
 	}()
-	// A hard link shares the already durable installed file; a fallback copy
-	// has already been synced by copyExecutableFile. The atomic rename below
-	// syncs the directory on Unix and is write-through on Windows.
+	// The copy is synced by copyExecutableFile. The atomic rename below syncs
+	// the directory on Unix and is write-through on Windows.
 	if err := replaceFile(temporary, backup); err != nil {
 		return err
 	}
@@ -55,10 +52,8 @@ func restoreExecutableFromBackup(installed, backup, expectedSHA string, replaceF
 	if err := os.Remove(temporary); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.Link(backup, temporary); err != nil {
-		if err := copyExecutableFile(backup, temporary, info.Mode().Perm()); err != nil {
-			return fmt.Errorf("stage previous backup: %w", err)
-		}
+	if err := copyExecutableFile(backup, temporary, info.Mode().Perm()); err != nil {
+		return fmt.Errorf("stage previous backup: %w", err)
 	}
 	cleanup := true
 	defer func() {

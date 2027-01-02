@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -26,6 +28,67 @@ func TestCheckCandidateIdentityTimeout(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("error does not identify timeout: %v", err)
+	}
+}
+
+func TestVersionCheckTimeoutKillsChildInheritingStdout(t *testing.T) {
+	directory := t.TempDir()
+	pidPath := filepath.Join(directory, "child.pid")
+	script := filepath.Join(directory, "inherited-stdout.sh")
+	body := fmt.Sprintf("#!/bin/sh\nsleep 5 &\necho $! > %q\nwait\n", pidPath)
+	if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	err := checkCandidateIdentity(script, "v0.4.3", "linux-amd64", 100*time.Millisecond)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err=%v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("version timeout with inherited stdout took %s", elapsed)
+	}
+	assertChildExited(t, pidPath)
+}
+
+func TestVersionCheckBoundsNormalExitWithInheritedStdoutChild(t *testing.T) {
+	directory := t.TempDir()
+	pidPath := filepath.Join(directory, "child.pid")
+	platform := runtime.GOOS + "/" + runtime.GOARCH
+	script := filepath.Join(directory, "normal-exit.sh")
+	body := fmt.Sprintf("#!/bin/sh\necho 'v0.4.3 test %s linux-amd64'\nsleep 5 &\necho $! > %q\nexit 0\n", platform, pidPath)
+	if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	err := checkCandidateIdentity(script, "v0.4.3", "linux-amd64", 5*time.Second)
+	if err == nil {
+		t.Fatal("lingering stdio child was accepted")
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("normal exit with inherited stdout took %s", elapsed)
+	}
+	assertChildExited(t, pidPath)
+}
+
+func assertChildExited(t *testing.T, pidPath string) {
+	t.Helper()
+	contents, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(contents)))
+	if err != nil {
+		t.Fatalf("pid=%q err=%v", contents, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("descendant pid %d still alive after timeout", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -55,6 +118,70 @@ func TestRunCommandWithTimeoutBoundsExternalCommands(t *testing.T) {
 	}
 	if err := runCommandWithTimeout(time.Second, "sh", "-c", "exit 7"); err == nil {
 		t.Fatal("nonzero command unexpectedly succeeded")
+	}
+}
+
+func TestRecoverInterruptedUsesSystemctlAndRetainsJournalOnStatusFailure(t *testing.T) {
+	directory := t.TempDir()
+	fakeBin := filepath.Join(directory, "bin")
+	if err := os.MkdirAll(fakeBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(directory, "systemctl.log")
+	failPath := filepath.Join(directory, "fail-status")
+	script := filepath.Join(fakeBin, "systemctl")
+	body := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %q\nif [ \"$1\" = is-active ] && [ -f %q ]; then exit 3; fi\nexit 0\n", logPath, failPath)
+	if err := os.WriteFile(script, []byte(body), 0755); err != nil {
+		t.Fatal(err)
+	}
+	previousPath := os.Getenv("PATH")
+	if err := os.Setenv("PATH", fakeBin+":"+previousPath); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Setenv("PATH", previousPath)
+	previousDetector := detectSystemd
+	detectSystemd = func() bool { return true }
+	defer func() { detectSystemd = previousDetector }()
+
+	installed := filepath.Join(directory, "agent")
+	writePreparedTransaction(t, installed, "old-good", "new-unconfirmed")
+	if err := RecoverInterrupted(installed); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContents(t, installed, "old-good")
+	if _, exists, err := readReplaceTransaction(replaceTransactionPath(installed)); err != nil || exists {
+		t.Fatalf("journal after successful systemctl recovery: exists=%v err=%v", exists, err)
+	}
+	actions := readServiceLog(t, logPath)
+	for _, want := range []string{"stop mirvmon-agent.service", "restart mirvmon-agent.service", "is-active --quiet mirvmon-agent.service"} {
+		if !strings.Contains(actions, want) {
+			t.Fatalf("systemctl log %q missing %q", actions, want)
+		}
+	}
+
+	if err := os.WriteFile(failPath, []byte("fail"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	writePreparedTransaction(t, installed, "old-good", "new-unconfirmed")
+	err := RecoverInterrupted(installed)
+	if !errors.Is(err, ErrRecoveryPending) {
+		t.Fatalf("status failure err=%v", err)
+	}
+	assertFileContents(t, installed, "old-good")
+	if _, exists, readErr := readReplaceTransaction(replaceTransactionPath(installed)); readErr != nil || !exists {
+		t.Fatalf("journal removed despite status failure: exists=%v err=%v", exists, readErr)
+	}
+	if err := os.Remove(failPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverInterrupted(installed); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, err := readReplaceTransaction(replaceTransactionPath(installed)); err != nil || exists {
+		t.Fatalf("journal after retry recovery: exists=%v err=%v", exists, err)
 	}
 }
 

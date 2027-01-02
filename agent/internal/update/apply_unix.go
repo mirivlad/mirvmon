@@ -3,35 +3,64 @@
 package update
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 )
 
 func platformApply(staged, installed string, _ int, targetVersion, healthPath string) error {
-	stop := func() error {
-		return runLinuxAgentService("stop")
-	}
-	restart := func() error {
-		if err := runLinuxAgentService("restart"); err != nil {
-			return err
-		}
-		return runLinuxAgentService("status")
-	}
-	return replaceExecutable(staged, installed, stop, restart, func() error {
+	return replaceExecutable(staged, installed, platformService.stop, platformService.restart, func() error {
 		return waitForTargetHealth(healthPath, targetVersion, healthCheckTimeout)
-	}, stop)
+	}, platformService.stop)
 }
+
+func platformServiceOperations() serviceOperations {
+	return serviceOperations{
+		stop:    platformStopAgent,
+		restart: platformRestartAgent,
+		ensure:  platformEnsureAgent,
+	}
+}
+
+func platformStopAgent() error {
+	return runLinuxAgentService("stop")
+}
+
+func platformRestartAgent() error {
+	if err := runLinuxAgentService("restart"); err != nil {
+		return err
+	}
+	return runLinuxAgentService("status")
+}
+
+func platformEnsureAgent() error {
+	if err := runLinuxAgentService("status"); err == nil {
+		return nil
+	}
+	if err := runLinuxAgentService("start"); err != nil {
+		return err
+	}
+	return runLinuxAgentService("status")
+}
+
+// ConfigureServiceRecovery installs or refreshes platform recovery metadata.
+// Linux installers and update units already invoke the stable helper directly.
+func ConfigureServiceRecovery(string) error { return nil }
+
+// PlatformEnsureRecoveryIntegration is a Windows service-start migration hook.
+func PlatformEnsureRecoveryIntegration(string) error { return nil }
+
+// PlatformWaitForProcessExit is used by the Windows recovery watchdog.
+func PlatformWaitForProcessExit(int) error { return nil }
+
+var detectSystemd = linuxUsesSystemd
 
 func runLinuxAgentService(action string) error {
 	return runLinuxAgentServiceCommand(
 		action,
-		linuxUsesSystemd(),
+		detectSystemd(),
 		"/etc/init.d/mirvmon-agent",
 		exec.LookPath,
 		serviceCommandTimeout,
@@ -61,16 +90,7 @@ func runLinuxAgentServiceCommand(
 }
 
 func runCommandWithTimeout(timeout time.Duration, name string, arguments ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	command := exec.CommandContext(ctx, name, arguments...)
-	err := command.Run()
-	if err == nil {
-		return nil
-	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("%s timed out after %s: %w", filepath.Base(name), timeout, ctx.Err())
-	}
+	_, err := runBoundedCommand(timeout, 1024, false, name, arguments...)
 	return err
 }
 

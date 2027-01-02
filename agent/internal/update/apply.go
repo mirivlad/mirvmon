@@ -1,7 +1,6 @@
 package update
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -38,6 +36,9 @@ func Apply(
 	parentPID int,
 	authorized *Command,
 ) (Command, error) {
+	if err := RecoverInterrupted(installedPath); err != nil {
+		return Command{}, err
+	}
 	request, err := os.Open(requestPath)
 	if err != nil {
 		return Command{}, fmt.Errorf("read update request: %w", err)
@@ -74,6 +75,9 @@ func Apply(
 	queuePath := queueForRequest(requestPath)
 	healthPath := health.New(queuePath).Path()
 	if err := platformApply(candidatePath, installedPath, parentPID, command.TargetVersion, healthPath); err != nil {
+		if errors.Is(err, ErrRecoveryPending) {
+			return command, err
+		}
 		return command, failApply(store, queuePath, command, "apply_failed", err)
 	}
 	if err := advanceOwned(store, queuePath, command.ID, StateAwaitingRestart, ""); err != nil {
@@ -203,14 +207,8 @@ func validateIdentity(output []byte, version, artifact string) error {
 }
 
 func checkCandidateIdentity(path, version, artifact string, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	command := exec.CommandContext(ctx, path, "version")
-	output, err := command.Output()
+	output, err := runBoundedCommand(timeout, commandOutputMax, true, path, "version")
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("version check timed out after %s: %w", timeout, ctx.Err())
-		}
 		return fmt.Errorf("version check failed: %w", err)
 	}
 	return validateIdentity(output, version, artifact)

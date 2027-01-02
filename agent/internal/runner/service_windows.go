@@ -4,7 +4,9 @@ package runner
 
 import (
 	"context"
+	"errors"
 
+	"github.com/mirivlad/mirvmon/agent/internal/update"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -40,8 +42,11 @@ func (handler serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequ
 				statuses <- svc.Status{State: svc.Stopped}
 				return false, 0
 			}
-		case <-done:
+		case err := <-done:
 			statuses <- svc.Status{State: svc.Stopped}
+			if errors.Is(err, update.ErrRestartRequired) {
+				return false, 0
+			}
 			return false, 1
 		}
 	}

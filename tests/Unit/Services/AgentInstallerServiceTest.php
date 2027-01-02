@@ -53,6 +53,27 @@ final class AgentInstallerServiceTest extends TestCase
         self::assertStringContainsString("UPDATE_SERVICE_UNIT='/etc/systemd/system/mirvmon-agent-update.service'", $script);
         self::assertStringContainsString('PathExists=/var/lib/mirvmon-agent/update-request.json', $script);
         self::assertStringContainsString('systemctl enable mirvmon-agent-update.path', $script);
+        self::assertStringContainsString(
+            'install -m 0755 -o root -g root "$STAGING_DIR/mirvmon-agent" "$INSTALL_DIR/mirvmon-agent-recovery"',
+            $script
+        );
+        self::assertStringContainsString(
+            'ExecStart=/opt/mirvmon-agent/mirvmon-agent-update-launch',
+            $script
+        );
+        self::assertStringContainsString(
+            "RECOVERY_SERVICE_UNIT='/etc/systemd/system/mirvmon-agent-recovery.service'",
+            $script
+        );
+        self::assertStringContainsString(
+            'ExecStart=/opt/mirvmon-agent/mirvmon-agent-recovery recover-update --installed /opt/mirvmon-agent/mirvmon-agent',
+            $script
+        );
+        self::assertStringContainsString('systemctl enable mirvmon-agent-recovery.service', $script);
+        self::assertStringContainsString('mirvmon-agent-update-launch', $script);
+        self::assertStringContainsString('mirvmon-agent.update-transaction', $script);
+        self::assertStringContainsString('recover-update --installed "$INSTALLED"', $script);
+        self::assertStringContainsString('Restart=on-failure', $script);
 
         // Non-systemd Linux gets an LSB-compatible service and a privileged
         // fixed-purpose update watcher rather than losing self-update support.

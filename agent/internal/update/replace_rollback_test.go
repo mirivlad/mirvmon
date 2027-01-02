@@ -27,17 +27,30 @@ func TestReplaceExecutableReportsPreviousServiceFailureAfterFileRestore(t *testi
 	if !errors.Is(err, confirmErr) || !errors.Is(err, serviceErr) {
 		t.Fatalf("err=%v", err)
 	}
-	if !strings.Contains(err.Error(), "restart previous agent service") {
-		t.Fatalf("error does not identify service restart failure: %v", err)
+	if !errors.Is(err, ErrRecoveryPending) || !strings.Contains(err.Error(), "restart previous agent service") {
+		t.Fatalf("error does not identify pending service restart failure: %v", err)
 	}
 	assertFileContents(t, installed, "old")
 	assertFileContents(t, installed+".previous", "old")
 	if restarts != 2 {
 		t.Fatalf("restarts=%d want=2", restarts)
 	}
-	if _, err := os.Stat(replaceTransactionPath(installed)); !os.IsNotExist(err) {
-		t.Fatalf("transaction remains after file restore: %v", err)
+	if _, exists, err := readReplaceTransaction(replaceTransactionPath(installed)); err != nil || !exists {
+		t.Fatalf("journal must remain until old service starts: exists=%v err=%v", exists, err)
 	}
+	fake := &fakeServiceOperations{}
+	withPlatformService(t, fake, func() {
+		if err := RecoverInterrupted(installed); err != nil {
+			t.Fatalf("recovery retry failed: %v", err)
+		}
+	})
+	if fake.stops != 1 || fake.restarts != 1 {
+		t.Fatalf("recovery service calls stops=%d restarts=%d, want 1/1", fake.stops, fake.restarts)
+	}
+	if _, err := os.Stat(replaceTransactionPath(installed)); !os.IsNotExist(err) {
+		t.Fatalf("transaction remains after confirmed service recovery: %v", err)
+	}
+	assertFileContents(t, installed, "old")
 }
 
 func TestReplaceExecutableRollbackStopAndRestartErrorsAreJoined(t *testing.T) {
@@ -252,7 +265,7 @@ func TestReplaceExecutableRejectsCorruptRecoveryBackup(t *testing.T) {
 	}
 	err = replaceExecutable(filepath.Join(directory, "missing"), installed,
 		func() error { return nil }, func() error { return nil }, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "recover interrupted update") {
+	if err == nil || !errors.Is(err, ErrRecoveryPending) || !strings.Contains(err.Error(), "verify previous backup") {
 		t.Fatalf("err=%v", err)
 	}
 	assertFileContents(t, installed, "new")

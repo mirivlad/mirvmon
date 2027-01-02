@@ -39,6 +39,8 @@
 | Назначение | Путь |
 | --- | --- |
 | Бинарник | `/opt/mirvmon-agent/mirvmon-agent` |
+| Доверенный recovery helper | `/opt/mirvmon-agent/mirvmon-agent-recovery` |
+| Launcher обновления | `/opt/mirvmon-agent/mirvmon-agent-update-launch` |
 | Конфигурация | `/etc/mirvmon-agent/config.json` |
 | Очередь метрик | `/var/lib/mirvmon-agent/queue.json` |
 | Состояние/диагностика | `/var/lib/mirvmon-agent/health.json` |
@@ -47,6 +49,7 @@
 | systemd service | `mirvmon-agent.service` |
 | privileged update path | `mirvmon-agent-update.path` |
 | privileged updater | `mirvmon-agent-update.service` |
+| boot recovery | `mirvmon-agent-recovery.service` |
 
 Основной процесс работает от отдельного пользователя `mirvmon-agent`.
 
@@ -65,6 +68,7 @@ sudo systemctl restart mirvmon-agent
 | Назначение | Путь |
 | --- | --- |
 | Бинарник | `%ProgramFiles%\MirvMon\Agent\mirvmon-agent.exe` |
+| Доверенный recovery helper | `%ProgramFiles%\MirvMon\Agent\mirvmon-agent-recovery.exe` |
 | Конфигурация | `%ProgramData%\MirvMon\Agent\config.json` |
 | Очередь метрик | `%ProgramData%\MirvMon\Agent\queue.json` |
 | Состояние/диагностика | `%ProgramData%\MirvMon\Agent\health.json` |
@@ -138,9 +142,10 @@ sudo -u mirvmon-agent \
 
 ### Служебные команды установщика
 
-`migrate`, `activate`, `install-windows` и `apply-update` являются частью
-транзакционной установки/обновления. Для обычной эксплуатации их вручную
-запускать не требуется.
+`migrate`, `activate`, `install-windows`, `apply-update` и `recover-update`
+являются частью транзакционной установки/обновления. Для обычной эксплуатации
+их вручную запускать не требуется; `recover-update` вызывается доверенным
+helper-бинарником и не требует конфигурации, сети или staged-файла.
 
 ## Коды завершения
 
@@ -316,22 +321,45 @@ root-owned `mirvmon-agent-update.path/service` выполняет замену. 
 
 Замена выполняется устойчивой транзакцией без окна отсутствия установленного
 бинарника: кандидат проверяется по SHA-256/identity, получает права `0755` и
-синхронизируется, `.previous` создаётся атомарно, затем установленный бинарник
-атомарно заменяется кандидатом (POSIX `rename` с fsync каталога, Windows
-`MoveFileEx` с `REPLACE_EXISTING|WRITE_THROUGH`). Рядом с бинарником временно
-ведётся журнал `<installed>.update-transaction` только с SHA-256 предыдущей и
-целевой версий. После crash или power loss следующий запуск updater
-восстанавливает `.previous`, если публикация не была подтверждена, либо
-завершает уже подтверждённую (`committed`) транзакцию; временные файлы
-`.candidate`, `.restore` и `.previous.tmp` не считаются установленным агентом.
+синхронизируется, `.previous` создаётся независимой копией через атомарную
+замену, затем установленный бинарник атомарно заменяется кандидатом (POSIX
+`rename` с fsync каталога, Windows `MoveFileEx` с
+`REPLACE_EXISTING|WRITE_THROUGH`). Журнал `<installed>.update-transaction`
+пишется до остановки службы, содержит только SHA-256 предыдущей и целевой
+версий и сохраняется до подтверждённого восстановления файла и службы.
+Временные файлы `.candidate`, `.restore` и `.previous.tmp` не считаются
+установленным агентом.
 
-При неуспешном запуске или health-check нового агента выполняется rollback:
-файл `.previous` восстанавливается атомарной заменой с проверкой SHA-256, после
-чего служба перезапускается и проверяется. Ошибка восстановления файла и ошибка
-запуска предыдущей версии возвращаются раздельно и не игнорируются. Проверка
-`version` кандидата ограничена 5 секундами, а команды управления службой и
-ожидания SCM — 30 секундами; по истечении времени операция завершается ошибкой
-и запускает предусмотренное восстановление.
+Recovery не требует новой команды, сети, staged-файла или запуска нового
+бинарника. Доверенный `recover-update` запускается отдельным helper-бинарником:
+на Linux его вызывают launcher update-service, SysV watcher и boot-unit
+`mirvmon-agent-recovery.service` (плюс `Restart=on-failure` у update-service),
+на Windows — отдельный watchdog-процесс, SCM failure actions и boot-задача.
+`apply-update` и `Apply` также начинают с recovery до загрузки конфигурации,
+сетевой авторизации и проверки staged. Prepared-транзакция восстанавливает
+`.previous` (в том числе бинарник старой уже установленной версии) атомарной
+заменой с проверкой SHA-256, перезапускает и проверяет службу; только после
+успешного запуска журнал удаляется. Если служба не подтверждена, журнал,
+update-state и request сохраняются для повторного recovery. Подтверждённая
+`committed`-транзакция очищается без отката. При неуспешном запуске или
+health-check нового агента выполняется rollback с раздельными ошибками
+восстановления файла и запуска предыдущей службы; ошибка запуска старой службы
+не игнорируется.
+
+Проверка `version` кандидата ограничена 5 секундами, а команды управления
+службой и ожидания SCM — 30 секундами. Внешние команды запускаются в отдельной
+process group (Unix) с ограниченным `WaitDelay` и принудительным завершением
+группы, поэтому наследование stdout дочерним процессом не может удержать
+timeout.
+
+Новая установка или повторный запуск `install.sh` создаёт recovery helper,
+launcher, systemd boot-unit и Windows recovery task. На существующей установке
+helper также создаётся первым доверенным root-запуском обновления, а `.previous`
+старого формата восстанавливается без выполнения старого бинарника. Чтобы
+включить launcher/boot-unit интеграцию на systemd-хосте или обновить SysV
+watcher установки, созданной до этой версии, повторно примените `install.sh`:
+конфигурация и очередь сохраняются. На Windows recovery actions и boot task
+также обновляются при штатном старте службы.
 
 Диагностика Linux updater:
 

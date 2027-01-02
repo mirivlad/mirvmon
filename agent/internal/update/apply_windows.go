@@ -16,10 +16,41 @@ func platformApply(staged, installed string, parentPID int, targetVersion, healt
 	if err := waitForParent(parentPID); err != nil {
 		return err
 	}
-	restart := func() error { return startService() }
-	return replaceExecutable(staged, installed, stopService, restart, func() error {
+	return replaceExecutable(staged, installed, platformService.stop, platformService.restart, func() error {
 		return waitForTargetHealth(healthPath, targetVersion, healthCheckTimeout)
-	}, stopService)
+	}, platformService.stop)
+}
+
+func platformServiceOperations() serviceOperations {
+	return serviceOperations{
+		stop:    stopService,
+		restart: platformRestartAgent,
+		ensure:  platformEnsureService,
+	}
+}
+
+func platformRestartAgent() error {
+	if err := stopService(); err != nil {
+		return err
+	}
+	return startService()
+}
+
+func platformEnsureService() error {
+	manager, service, err := openAgentService()
+	if err != nil {
+		return err
+	}
+	defer manager.Disconnect()
+	defer service.Close()
+	status, err := service.Query()
+	if err != nil {
+		return err
+	}
+	if status.State == svc.Running {
+		return nil
+	}
+	return startService()
 }
 
 // PlatformRecoverHandoff restarts the unchanged Windows service if the helper
@@ -29,6 +60,22 @@ func PlatformRecoverHandoff(parentPID int) error {
 		return err
 	}
 	return startService()
+}
+
+func PlatformWaitForProcessExit(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(handle)
+	status, waitErr := windows.WaitForSingleObject(handle, 0xFFFFFFFF)
+	if waitErr != nil || (status != windows.WAIT_OBJECT_0 && status != windows.WAIT_ABANDONED) {
+		return errors.New("wait for update helper failed")
+	}
+	return nil
 }
 
 func waitForParent(parentPID int) error {
