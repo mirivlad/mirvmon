@@ -209,6 +209,31 @@ progress endpoints. Linux path/one-shot unit отделяет непривиле
 бинарника. Обе реализации ожидают health target version и возвращают один
 rollback binary при неуспешном старте.
 
+Замена установленного бинарника атомарна и не оставляет окна без исполняемого
+файла: `.previous` — независимая синхронизированная копия, POSIX `rename`
+сопровождается fsync каталога, Windows использует write-through `MoveFileEx`.
+Durable-журнал `.update-transaction` с SHA-256 previous/target пишется до
+остановки службы и сохраняется до подтверждённого восстановления файла и
+службы. Замена и recovery сериализуются эксклюзивным процессным lock-файлом
+(flock/LockFileEx), который освобождается ОС при kill, имеет bounded wait и
+защищает активную транзакцию от ложного rollback. Recovery выполняется
+доверенным helper `<installed>-recovery` через `recover-update`: Linux
+launcher/update-service, SysV watcher и boot unit с `[Install]`
+`WantedBy=multi-user.target` и `ConditionPathExists` журнала, Windows watchdog,
+SCM failure actions (`--ensure-service` для restart без журнала) и boot task.
+Privileged entry автоматически мигрирует launcher/unit/watcher существующих
+установок до новой транзакции (Systemd напрямую или через privileged transient
+unit при read-only sandbox; SysV переписывает и перезапускает watcher; Windows
+обновляет service recovery actions/task). Recovery не зависит от сети, новой
+команды, staged или работоспособности нового бинарника и может вернуть
+`.previous` старой версии; незавершённая подготовка откатывает `.previous`, а
+подтверждённая committed-транзакция завершается без отката. Rollback и recovery
+сначала атомарно восстанавливают и проверяют файл `.previous`, затем
+перезапускают и проверяют службу, отдельно сообщая ошибку её запуска; при
+неподтверждённой службе или неоднозначном timeout остановки журнал
+сохраняется. Проверка `version` кандидата и команды управления службой/ожидания
+SCM ограничены по времени, а Unix-команды завершаются вместе с process group.
+
 ## Уведомления
 
 Telegram и SMTP являются независимыми transports. Telegram proxy применяется

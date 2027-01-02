@@ -39,7 +39,7 @@ func main() {
 
 func execute(arguments []string, stdout, stderr io.Writer) int {
 	if len(arguments) == 0 {
-		fmt.Fprintln(stderr, "usage: mirvmon-agent <run|check|once|migrate|activate|install-windows|apply-update|version>")
+		fmt.Fprintln(stderr, "usage: mirvmon-agent <run|check|once|migrate|activate|install-windows|apply-update|recover-update|version>")
 		return exitInvalid
 	}
 	switch arguments[0] {
@@ -60,6 +60,12 @@ func execute(arguments []string, stdout, stderr io.Writer) int {
 		return executeInstallWindows(arguments[1:], stdout, stderr)
 	case "apply-update":
 		return executeApply(arguments[1:], stderr)
+	case "recover-update":
+		return executeRecover(arguments[1:], stderr)
+	case "recover-watch":
+		return executeRecoverWatch(arguments[1:], stderr)
+	case "configure-recovery":
+		return executeConfigureRecovery(arguments[1:], stderr)
 	default:
 		fmt.Fprintln(stderr, "unknown command")
 		return exitInvalid
@@ -140,6 +146,20 @@ func executeApply(arguments []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "invalid update arguments")
 		return exitInvalid
 	}
+	if err := update.RecoverInterrupted(*installedPath); err != nil {
+		fmt.Fprintln(stderr, "agent update recovery failed")
+		return exitRuntime
+	}
+	if err := update.EnsureRecoveryHelper(*installedPath); err != nil {
+		fmt.Fprintln(stderr, "agent update recovery helper failed")
+		return exitRuntime
+	}
+	if update.ShouldConfigureServiceRecovery(*installedPath) {
+		if err := update.ConfigureServiceRecovery(*installedPath); err != nil {
+			fmt.Fprintln(stderr, "agent update recovery configuration failed")
+			return exitRuntime
+		}
+	}
 	configuration, _, err := config.Load(*configPath)
 	if err != nil {
 		fmt.Fprintln(stderr, "invalid configuration")
@@ -167,6 +187,10 @@ func executeApply(arguments []string, stderr io.Writer) int {
 	if applyErr != nil {
 		state, errorCode = update.StateFailed, "apply_failed"
 	}
+	if applyErr != nil && (errors.Is(applyErr, update.ErrRecoveryPending) || errors.Is(applyErr, update.ErrUpdateLocked)) {
+		fmt.Fprintln(stderr, "agent update recovery pending")
+		return exitRuntime
+	}
 	reportErr := client.ReportUpdate(context.Background(), command, state, errorCode)
 	_ = os.Remove(*requestPath)
 	if applyErr != nil || reportErr != nil {
@@ -174,6 +198,68 @@ func executeApply(arguments []string, stderr io.Writer) int {
 		return exitRuntime
 	}
 	return exitSuccess
+}
+
+func executeRecover(arguments []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("recover-update", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	installedPath := flags.String("installed", "", "installed executable")
+	ensureService := flags.Bool("ensure-service", false, "ensure the installed agent service is running")
+	if err := flags.Parse(arguments); err != nil || *installedPath == "" || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "invalid update recovery arguments")
+		return exitInvalid
+	}
+	var err error
+	if *ensureService {
+		err = update.RecoverInterruptedAndEnsureService(*installedPath)
+	} else {
+		err = update.RecoverInterrupted(*installedPath)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "agent update recovery failed")
+		return exitRuntime
+	}
+	return exitSuccess
+}
+
+func executeConfigureRecovery(arguments []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("configure-recovery", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	installedPath := flags.String("installed", "", "installed executable")
+	if err := flags.Parse(arguments); err != nil || *installedPath == "" || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "invalid recovery configuration arguments")
+		return exitInvalid
+	}
+	if err := update.ApplyRecoveryIntegration(*installedPath); err != nil {
+		fmt.Fprintln(stderr, "agent update recovery configuration failed")
+		return exitRuntime
+	}
+	return exitSuccess
+}
+
+func executeRecoverWatch(arguments []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("recover-watch", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	installedPath := flags.String("installed", "", "installed executable")
+	waitPID := flags.Int("wait-pid", 0, "update helper process to wait for")
+	if err := flags.Parse(arguments); err != nil || *installedPath == "" || *waitPID <= 0 || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "invalid update recovery arguments")
+		return exitInvalid
+	}
+	if err := update.PlatformWaitForProcessExit(*waitPID); err != nil {
+		fmt.Fprintln(stderr, "agent update recovery wait failed")
+		return exitRuntime
+	}
+	var recoveryErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		recoveryErr = update.RecoverInterruptedAndEnsureService(*installedPath)
+		if recoveryErr == nil {
+			return exitSuccess
+		}
+		time.Sleep(time.Second)
+	}
+	fmt.Fprintln(stderr, "agent update recovery failed")
+	return exitRuntime
 }
 
 func executeMigrate(arguments []string, stderr io.Writer) int {
@@ -205,6 +291,11 @@ func executeMigrate(arguments []string, stderr io.Writer) int {
 
 func executeConfigured(arguments []string, _ io.Writer, stderr io.Writer) int {
 	command := arguments[0]
+	if command == "run" {
+		if executable, err := os.Executable(); err == nil {
+			_ = update.PlatformEnsureRecoveryIntegration(executable)
+		}
+	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	configPath := flags.String("config", "", "configuration file")

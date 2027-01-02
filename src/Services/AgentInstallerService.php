@@ -38,6 +38,7 @@ AGENT_USER='mirvmon-agent'
 SERVICE_UNIT='/etc/systemd/system/mirvmon-agent.service'
 UPDATE_PATH_UNIT='/etc/systemd/system/mirvmon-agent-update.path'
 UPDATE_SERVICE_UNIT='/etc/systemd/system/mirvmon-agent-update.service'
+RECOVERY_SERVICE_UNIT='/etc/systemd/system/mirvmon-agent-recovery.service'
 INIT_SCRIPT='/etc/init.d/mirvmon-agent'
 UPDATER_INIT_SCRIPT='/etc/init.d/mirvmon-agent-updater'
 ARTIFACT_URL='__BASE_URL__/agent/binaries/linux-amd64'
@@ -110,6 +111,7 @@ chmod 0600 "$SERVER_CONFIG"
 if [ "$INIT_SYSTEM" = 'systemd' ]; then
     systemctl stop mirvmon-agent-update.path >/dev/null 2>&1 || true
     systemctl stop mirvmon-agent-update.service >/dev/null 2>&1 || true
+    systemctl stop mirvmon-agent-recovery.service >/dev/null 2>&1 || true
     systemctl stop mirvmon-agent.service >/dev/null 2>&1 || true
 else
     [ ! -x "$UPDATER_INIT_SCRIPT" ] || "$UPDATER_INIT_SCRIPT" stop >/dev/null 2>&1 || true
@@ -120,6 +122,24 @@ timestamp=$(date -u +%Y%m%d%H%M%S)
 [ ! -f "$CONFIG_PATH" ] || cp -p "$CONFIG_PATH" "$CONFIG_PATH.legacy-$timestamp"
 [ ! -f "$QUEUE_PATH" ] || cp -p "$QUEUE_PATH" "$QUEUE_PATH.legacy-$timestamp"
 install -m 0755 -o root -g root "$STAGING_DIR/mirvmon-agent" "$INSTALL_DIR/mirvmon-agent"
+install -m 0755 -o root -g root "$STAGING_DIR/mirvmon-agent" "$INSTALL_DIR/mirvmon-agent-recovery"
+cat > "$INSTALL_DIR/mirvmon-agent-update-launch" <<'MIRVMON_UPDATE_LAUNCH'
+#!/bin/sh
+set -eu
+INSTALL_DIR='/opt/mirvmon-agent'
+INSTALLED="$INSTALL_DIR/mirvmon-agent"
+RECOVERY="$INSTALL_DIR/mirvmon-agent-recovery"
+if [ -x "$RECOVERY" ]; then
+    "$RECOVERY" recover-update --installed "$INSTALLED"
+elif [ -x "$INSTALLED" ]; then
+    "$INSTALLED" recover-update --installed "$INSTALLED"
+fi
+if [ ! -f /var/lib/mirvmon-agent/update-request.json ]; then
+    exit 0
+fi
+exec "$INSTALLED" apply-update --config /etc/mirvmon-agent/config.json --request /var/lib/mirvmon-agent/update-request.json --installed "$INSTALLED"
+MIRVMON_UPDATE_LAUNCH
+chmod 0755 "$INSTALL_DIR/mirvmon-agent-update-launch"
 install -m 0640 -o root -g "$AGENT_USER" "$STAGING_DIR/config.json" "$CONFIG_PATH"
 install -m 0600 -o "$AGENT_USER" -g "$AGENT_USER" "$STAGING_DIR/queue.json" "$QUEUE_PATH"
 
@@ -168,28 +188,54 @@ MIRVMON_UPDATE_PATH
 Description=Apply a verified MirvMon agent update
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=oneshot
 User=root
 Group=root
 WorkingDirectory=/var/lib/mirvmon-agent
-ExecStart=/opt/mirvmon-agent/mirvmon-agent apply-update --config /etc/mirvmon-agent/config.json --request /var/lib/mirvmon-agent/update-request.json --installed /opt/mirvmon-agent/mirvmon-agent
+ExecStart=/opt/mirvmon-agent/mirvmon-agent-update-launch
+Restart=on-failure
+RestartSec=2
 NoNewPrivileges=true
 PrivateTmp=true
 ReadOnlyDirectories=/
 ReadWriteDirectories=/opt/mirvmon-agent /var/lib/mirvmon-agent
 MIRVMON_UPDATE_SERVICE
-    chmod 0644 "$SERVICE_UNIT" "$UPDATE_PATH_UNIT" "$UPDATE_SERVICE_UNIT"
+    cat > "$RECOVERY_SERVICE_UNIT" <<'MIRVMON_RECOVERY_SERVICE'
+[Unit]
+Description=Recover interrupted MirvMon agent update
+After=local-fs.target
+ConditionPathExists=/opt/mirvmon-agent/mirvmon-agent.update-transaction
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/opt/mirvmon-agent/mirvmon-agent-recovery recover-update --installed /opt/mirvmon-agent/mirvmon-agent
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ReadOnlyDirectories=/
+ReadWriteDirectories=/opt/mirvmon-agent /var/lib/mirvmon-agent
+
+[Install]
+WantedBy=multi-user.target
+MIRVMON_RECOVERY_SERVICE
+    chmod 0644 "$SERVICE_UNIT" "$UPDATE_PATH_UNIT" "$UPDATE_SERVICE_UNIT" "$RECOVERY_SERVICE_UNIT"
     systemctl daemon-reload
     systemctl enable mirvmon-agent.service
     systemctl enable mirvmon-agent-update.path
+    systemctl enable mirvmon-agent-recovery.service
     systemctl start mirvmon-agent-update.path
     systemctl restart mirvmon-agent.service
     systemctl is-active --quiet mirvmon-agent.service || fail 'systemd could not start mirvmon-agent.service.'
     echo 'MirvMon agent installed. Check: systemctl status mirvmon-agent'
 else
-    rm -f "$SERVICE_UNIT" "$UPDATE_PATH_UNIT" "$UPDATE_SERVICE_UNIT"
+    rm -f "$SERVICE_UNIT" "$UPDATE_PATH_UNIT" "$UPDATE_SERVICE_UNIT" "$RECOVERY_SERVICE_UNIT"
     cat > "$INIT_SCRIPT" <<'MIRVMON_INIT'
 #!/bin/sh
 ### BEGIN INIT INFO
@@ -276,7 +322,7 @@ is_running() {
 case "${1:-}" in
     start)
         is_running && exit 0
-        start-stop-daemon --start --quiet --background --make-pidfile --pidfile "$PIDFILE" --startas /bin/sh -- -c 'while :; do if [ -f /var/lib/mirvmon-agent/update-request.json ]; then /opt/mirvmon-agent/mirvmon-agent apply-update --config /etc/mirvmon-agent/config.json --request /var/lib/mirvmon-agent/update-request.json --installed /opt/mirvmon-agent/mirvmon-agent || true; fi; sleep 2; done'
+        start-stop-daemon --start --quiet --background --make-pidfile --pidfile "$PIDFILE" --startas /bin/sh -- -c 'while :; do if [ -f /opt/mirvmon-agent/mirvmon-agent.update-transaction ]; then /opt/mirvmon-agent/mirvmon-agent-recovery recover-update --installed /opt/mirvmon-agent/mirvmon-agent || true; fi; if [ ! -f /opt/mirvmon-agent/mirvmon-agent.update-transaction ] && [ -f /var/lib/mirvmon-agent/update-request.json ]; then /opt/mirvmon-agent/mirvmon-agent apply-update --config /etc/mirvmon-agent/config.json --request /var/lib/mirvmon-agent/update-request.json --installed /opt/mirvmon-agent/mirvmon-agent || true; fi; sleep 2; done'
         sleep 1
         is_running || exit 1
         ;;

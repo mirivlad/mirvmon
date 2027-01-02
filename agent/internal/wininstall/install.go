@@ -17,6 +17,7 @@ import (
 	"github.com/mirivlad/mirvmon/agent/internal/enroll"
 	"github.com/mirivlad/mirvmon/agent/internal/migrate"
 	"github.com/mirivlad/mirvmon/agent/internal/queue"
+	"github.com/mirivlad/mirvmon/agent/internal/update"
 )
 
 var checksumPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -43,6 +44,7 @@ type Paths struct {
 	Bootstrap       string
 	SelectedAgent   string
 	InstalledAgent  string
+	RecoveryAgent   string
 	InstalledConfig string
 	InstalledQueue  string
 	LegacyQueue     string
@@ -186,6 +188,7 @@ func (request Request) makePaths() (Paths, error) {
 		Bootstrap:       request.BootstrapPath,
 		SelectedAgent:   request.ExecutablePath,
 		InstalledAgent:  filepath.Join(request.InstallDir, "mirvmon-agent.exe"),
+		RecoveryAgent:   update.RecoveryHelperPath(filepath.Join(request.InstallDir, "mirvmon-agent.exe")),
 		InstalledConfig: filepath.Join(request.StateDir, "config.json"),
 		InstalledQueue:  filepath.Join(request.StateDir, "queue.json"),
 		LegacyQueue:     filepath.Join(request.StateDir, "queue.txt"),

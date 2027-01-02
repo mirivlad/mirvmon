@@ -153,3 +153,99 @@ func TestExecuteInstallWindowsRejectsIncompleteArgumentsWithoutLeakingThem(t *te
 		t.Fatalf("installer argument leaked: %q", stderr.String())
 	}
 }
+
+func TestExecuteRecoverUpdateDoesNotRequireConfigOrRequest(t *testing.T) {
+	directory := t.TempDir()
+	installed := filepath.Join(directory, "agent")
+	if err := os.WriteFile(installed, []byte("old-good"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := execute([]string{"recover-update", "--installed", installed}, &stdout, &stderr)
+	if code != exitSuccess {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+}
+
+func TestExecuteRecoverUpdateRejectsIncompleteArgumentsWithoutLeaking(t *testing.T) {
+	secret := strings.Repeat("a", 64)
+	var stdout, stderr bytes.Buffer
+	code := execute([]string{"recover-update", secret}, &stdout, &stderr)
+	if code != exitInvalid {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), secret) {
+		t.Fatalf("arguments leaked: %q", stderr.String())
+	}
+}
+
+func TestExecuteApplyRunsRecoveryBeforeConfigAndKeepsRequestOnFailure(t *testing.T) {
+	directory := t.TempDir()
+	installed := filepath.Join(directory, "agent")
+	if err := os.WriteFile(installed, []byte("old-good"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	transactionPath := installed + ".update-transaction"
+	if err := os.WriteFile(transactionPath, []byte("{corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	requestPath := filepath.Join(directory, "update-request.json")
+	if err := os.WriteFile(requestPath, []byte(`{"id":"pending"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := execute([]string{
+		"apply-update",
+		"--config", filepath.Join(directory, "missing-config.json"),
+		"--request", requestPath,
+		"--installed", installed,
+	}, &stdout, &stderr)
+	if code != exitRuntime {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "agent update recovery failed") {
+		t.Fatalf("recovery was not attempted before config: %q", stderr.String())
+	}
+	if _, err := os.Stat(requestPath); err != nil {
+		t.Fatalf("request removed before recovery succeeded: %v", err)
+	}
+	contents, err := os.ReadFile(transactionPath)
+	if err != nil || string(contents) != "{corrupt" {
+		t.Fatalf("journal changed on recovery failure: %q err=%v", contents, err)
+	}
+}
+
+func TestExecuteApplyInstallsRecoveryHelperBeforeConfig(t *testing.T) {
+	directory := t.TempDir()
+	installed := filepath.Join(directory, "mirvmon-agent")
+	if err := os.WriteFile(installed, []byte("old-good"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := execute([]string{
+		"apply-update",
+		"--config", filepath.Join(directory, "missing-config.json"),
+		"--request", filepath.Join(directory, "missing-request.json"),
+		"--installed", installed,
+	}, &stdout, &stderr)
+	if code != exitInvalid {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	helper := installed + "-recovery"
+	info, err := os.Stat(helper)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("recovery helper not installed: %v", err)
+	}
+}
+
+func TestExecuteConfigureRecoveryRejectsIncompleteArgumentsWithoutLeaking(t *testing.T) {
+	secret := strings.Repeat("a", 64)
+	var stdout, stderr bytes.Buffer
+	code := execute([]string{"configure-recovery", secret}, &stdout, &stderr)
+	if code != exitInvalid {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), secret) {
+		t.Fatalf("arguments leaked: %q", stderr.String())
+	}
+}

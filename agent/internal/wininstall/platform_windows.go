@@ -16,6 +16,7 @@ import (
 	"github.com/go-ole/go-ole"
 	"github.com/go-ole/go-ole/oleutil"
 	"github.com/mirivlad/mirvmon/agent/internal/atomicfile"
+	"github.com/mirivlad/mirvmon/agent/internal/update"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -122,7 +123,7 @@ func (windowsPlatform) ProtectStage(paths Paths) error {
 func (windowsPlatform) Snapshot(paths Paths) (Snapshot, error) {
 	value := &windowsSnapshot{files: make(map[string]fileSnapshot)}
 	for name, path := range map[string]string{
-		"agent": paths.InstalledAgent, "config": paths.InstalledConfig, "queue": paths.InstalledQueue,
+		"agent": paths.InstalledAgent, "recovery": paths.RecoveryAgent, "config": paths.InstalledConfig, "queue": paths.InstalledQueue,
 	} {
 		backup := filepath.Join(paths.StageDir, "rollback-"+name)
 		existed, err := snapshotFile(path, backup)
@@ -206,14 +207,19 @@ func (windowsPlatform) InstallFiles(paths Paths, snapshot Snapshot) error {
 	if err := copyFile(paths.SelectedAgent, paths.InstalledAgent, 0500); err != nil {
 		return err
 	}
+	if err := copyFile(paths.SelectedAgent, paths.RecoveryAgent, 0500); err != nil {
+		return err
+	}
 	if err := copyFile(paths.StagedConfig, paths.InstalledConfig, 0600); err != nil {
 		return err
 	}
 	if err := copyFile(paths.StagedQueue, paths.InstalledQueue, 0600); err != nil {
 		return err
 	}
-	if err := protectPath(paths.InstalledAgent, binarySDDL); err != nil {
-		return err
+	for _, path := range []string{paths.InstalledAgent, paths.RecoveryAgent} {
+		if err := protectPath(path, binarySDDL); err != nil {
+			return err
+		}
 	}
 	for _, path := range []string{paths.InstalledConfig, paths.InstalledQueue} {
 		if err := protectPath(path, secretSDDL); err != nil {
@@ -245,7 +251,10 @@ func (windowsPlatform) ConfigureService(paths Paths, snapshot Snapshot) error {
 		if service != nil {
 			defer service.Close()
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return update.ConfigureServiceRecovery(paths.InstalledAgent)
 	}
 	service, err := manager.OpenService(serviceName)
 	if err != nil {
@@ -257,7 +266,10 @@ func (windowsPlatform) ConfigureService(paths Paths, snapshot Snapshot) error {
 	configuration.ServiceStartName = "LocalSystem"
 	configuration.Description = "MirvMon outbound monitoring agent"
 	configuration.BinaryPathName = syscall.EscapeArg(paths.InstalledAgent) + " run --config " + syscall.EscapeArg(paths.InstalledConfig)
-	return service.UpdateConfig(configuration)
+	if err := service.UpdateConfig(configuration); err != nil {
+		return err
+	}
+	return update.ConfigureServiceRecovery(paths.InstalledAgent)
 }
 
 func (windowsPlatform) StartService() error {

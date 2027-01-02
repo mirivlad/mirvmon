@@ -104,7 +104,7 @@ func (downloader Downloader) Stage(
 	if err := temporary.Close(); err != nil {
 		return fmt.Errorf("close staged update: %w", err)
 	}
-	if err := os.Rename(temporaryPath, destination); err != nil {
+	if err := platformReplaceFile(temporaryPath, destination); err != nil {
 		return fmt.Errorf("publish staged update: %w", err)
 	}
 	return nil

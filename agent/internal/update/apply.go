@@ -8,13 +8,19 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/mirivlad/mirvmon/agent/internal/health"
+)
+
+const (
+	maxArtifactSize       = 128 * 1024 * 1024
+	versionCheckTimeout   = 5 * time.Second
+	serviceCommandTimeout = 30 * time.Second
+	healthCheckTimeout    = 30 * time.Second
 )
 
 var (
@@ -30,6 +36,9 @@ func Apply(
 	parentPID int,
 	authorized *Command,
 ) (Command, error) {
+	if err := RecoverInterrupted(installedPath); err != nil {
+		return Command{}, err
+	}
 	request, err := os.Open(requestPath)
 	if err != nil {
 		return Command{}, fmt.Errorf("read update request: %w", err)
@@ -59,17 +68,16 @@ func Apply(
 	if err := verifyFile(candidatePath, command); err != nil {
 		return command, failApply(storeForRequest(requestPath), queueForRequest(requestPath), command, applyErrorCode(err), err)
 	}
-	output, err := exec.Command(candidatePath, "version").Output()
-	if err != nil || validateIdentity(output, command.TargetVersion, command.Artifact) != nil {
-		if err == nil {
-			err = ErrIdentityMismatch
-		}
+	if err := checkCandidateIdentity(candidatePath, command.TargetVersion, command.Artifact, versionCheckTimeout); err != nil {
 		return command, failApply(storeForRequest(requestPath), queueForRequest(requestPath), command, "identity_mismatch", err)
 	}
 	store := storeForRequest(requestPath)
 	queuePath := queueForRequest(requestPath)
 	healthPath := health.New(queuePath).Path()
 	if err := platformApply(candidatePath, installedPath, parentPID, command.TargetVersion, healthPath); err != nil {
+		if errors.Is(err, ErrRecoveryPending) || errors.Is(err, ErrUpdateLocked) {
+			return command, err
+		}
 		return command, failApply(store, queuePath, command, "apply_failed", err)
 	}
 	if err := advanceOwned(store, queuePath, command.ID, StateAwaitingRestart, ""); err != nil {
@@ -86,6 +94,13 @@ func authorize(requested Command, authorized *Command) error {
 }
 
 func protectCandidate(stagedPath, installedPath string) (string, error) {
+	pathInfo, err := os.Lstat(stagedPath)
+	if err != nil {
+		return "", err
+	}
+	if err := platformValidateStaged(pathInfo); err != nil {
+		return "", errors.New("staged update is not a private regular file")
+	}
 	input, err := os.Open(stagedPath)
 	if err != nil {
 		return "", err
@@ -95,7 +110,7 @@ func protectCandidate(stagedPath, installedPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := platformValidateStaged(info); err != nil {
+	if err := platformValidateStaged(info); err != nil || !os.SameFile(pathInfo, info) {
 		return "", errors.New("staged update is not a private regular file")
 	}
 	candidatePath := installedPath + ".candidate"
@@ -113,13 +128,23 @@ func protectCandidate(stagedPath, installedPath string) (string, error) {
 			_ = os.Remove(candidatePath)
 		}
 	}()
-	if _, err := io.Copy(output, io.LimitReader(input, 128*1024*1024+1)); err != nil {
+	if err := output.Chmod(0700); err != nil {
 		return "", err
+	}
+	written, err := io.Copy(output, io.LimitReader(input, maxArtifactSize+1))
+	if err != nil {
+		return "", err
+	}
+	if written > maxArtifactSize {
+		return "", errors.New("staged update is too large")
 	}
 	if err := output.Sync(); err != nil {
 		return "", err
 	}
 	if err := output.Close(); err != nil {
+		return "", err
+	}
+	if err := platformSyncDirectory(filepath.Dir(candidatePath)); err != nil {
 		return "", err
 	}
 	failed = false
@@ -181,6 +206,14 @@ func validateIdentity(output []byte, version, artifact string) error {
 	return nil
 }
 
+func checkCandidateIdentity(path, version, artifact string, timeout time.Duration) error {
+	output, err := runBoundedCommand(timeout, commandOutputMax, true, path, "version")
+	if err != nil {
+		return fmt.Errorf("version check failed: %w", err)
+	}
+	return validateIdentity(output, version, artifact)
+}
+
 func waitForTargetHealth(path, targetVersion string, timeout time.Duration) error {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
@@ -197,50 +230,4 @@ func waitForTargetHealth(path, targetVersion string, timeout time.Duration) erro
 		case <-ticker.C:
 		}
 	}
-}
-
-func replaceExecutable(staged, installed string, beforeReplace, restart, confirm, beforeRestore func() error) error {
-	backup := installed + ".previous"
-	if err := os.Remove(backup); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if beforeReplace != nil {
-		if err := beforeReplace(); err != nil {
-			return fmt.Errorf("stop installed agent: %w", err)
-		}
-	}
-	if err := os.Rename(installed, backup); err != nil {
-		if restartErr := restart(); restartErr != nil {
-			return errors.Join(err, fmt.Errorf("restart installed agent: %w", restartErr))
-		}
-		return err
-	}
-	restore := func(cause error) error {
-		if beforeRestore != nil {
-			if err := beforeRestore(); err != nil {
-				cause = errors.Join(cause, fmt.Errorf("stop target agent: %w", err))
-			}
-		}
-		_ = os.Remove(installed)
-		if err := os.Rename(backup, installed); err != nil {
-			return errors.Join(cause, fmt.Errorf("restore previous agent: %w", err))
-		}
-		_ = restart()
-		return cause
-	}
-	if err := os.Rename(staged, installed); err != nil {
-		return restore(err)
-	}
-	if err := os.Chmod(installed, 0755); err != nil {
-		return restore(err)
-	}
-	if err := restart(); err != nil {
-		return restore(err)
-	}
-	if confirm != nil {
-		if err := confirm(); err != nil {
-			return restore(err)
-		}
-	}
-	return nil
 }

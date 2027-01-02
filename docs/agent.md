@@ -39,6 +39,8 @@
 | Назначение | Путь |
 | --- | --- |
 | Бинарник | `/opt/mirvmon-agent/mirvmon-agent` |
+| Доверенный recovery helper | `/opt/mirvmon-agent/mirvmon-agent-recovery` |
+| Launcher обновления | `/opt/mirvmon-agent/mirvmon-agent-update-launch` |
 | Конфигурация | `/etc/mirvmon-agent/config.json` |
 | Очередь метрик | `/var/lib/mirvmon-agent/queue.json` |
 | Состояние/диагностика | `/var/lib/mirvmon-agent/health.json` |
@@ -47,6 +49,7 @@
 | systemd service | `mirvmon-agent.service` |
 | privileged update path | `mirvmon-agent-update.path` |
 | privileged updater | `mirvmon-agent-update.service` |
+| boot recovery | `mirvmon-agent-recovery.service` |
 
 Основной процесс работает от отдельного пользователя `mirvmon-agent`.
 
@@ -65,6 +68,7 @@ sudo systemctl restart mirvmon-agent
 | Назначение | Путь |
 | --- | --- |
 | Бинарник | `%ProgramFiles%\MirvMon\Agent\mirvmon-agent.exe` |
+| Доверенный recovery helper | `%ProgramFiles%\MirvMon\Agent\mirvmon-agent-recovery.exe` |
 | Конфигурация | `%ProgramData%\MirvMon\Agent\config.json` |
 | Очередь метрик | `%ProgramData%\MirvMon\Agent\queue.json` |
 | Состояние/диагностика | `%ProgramData%\MirvMon\Agent\health.json` |
@@ -138,9 +142,10 @@ sudo -u mirvmon-agent \
 
 ### Служебные команды установщика
 
-`migrate`, `activate`, `install-windows` и `apply-update` являются частью
-транзакционной установки/обновления. Для обычной эксплуатации их вручную
-запускать не требуется.
+`migrate`, `activate`, `install-windows`, `apply-update` и `recover-update`
+являются частью транзакционной установки/обновления. Для обычной эксплуатации
+их вручную запускать не требуется; `recover-update` вызывается доверенным
+helper-бинарником и не требует конфигурации, сети или staged-файла.
 
 ## Коды завершения
 
@@ -312,7 +317,72 @@ self-update через существующий исходящий config poll. 
 На Linux непривилегированный агент подготавливает фиксированный request, а
 root-owned `mirvmon-agent-update.path/service` выполняет замену. На Windows
 обновление выполняется защищённым LocalSystem flow. Старый бинарник сохраняется
-как `.previous`, а неуспешный запуск должен приводить к rollback.
+как `.previous`.
+
+Замена выполняется устойчивой транзакцией без окна отсутствия установленного
+бинарника: кандидат проверяется по SHA-256/identity, получает права `0755` и
+синхронизируется, `.previous` создаётся независимой копией через атомарную
+замену, затем установленный бинарник атомарно заменяется кандидатом (POSIX
+`rename` с fsync каталога, Windows `MoveFileEx` с
+`REPLACE_EXISTING|WRITE_THROUGH`). Журнал `<installed>.update-transaction`
+пишется до остановки службы, содержит только SHA-256 предыдущей и целевой
+версий и сохраняется до подтверждённого восстановления файла и службы.
+Временные файлы `.candidate`, `.restore` и `.previous.tmp` не считаются
+установленным агентом.
+
+Recovery не требует новой команды, сети, staged-файла или запуска нового
+бинарника. Доверенный `recover-update` запускается отдельным helper-бинарником:
+на Linux его вызывают launcher update-service, SysV watcher и boot-unit
+`mirvmon-agent-recovery.service` (`WantedBy=multi-user.target`,
+`ConditionPathExists` журнала, `Restart=on-failure` без ordering-цикла с
+agent-service; update-service также имеет `Restart=on-failure`), на Windows —
+отдельный watchdog-процесс, SCM failure actions и boot-задача. SCM recovery
+команда использует `recover-update --ensure-service`, поэтому обычный crash
+службы без журнала также перезапускается; boot-задача и watchdog вызывают
+recovery/ensure с bounded-повторами. `apply-update` и `Apply` также начинают с
+recovery до загрузки конфигурации, сетевой авторизации и проверки staged.
+Prepared-транзакция восстанавливает `.previous` (в том числе бинарник старой
+уже установленной версии) атомарной заменой с проверкой SHA-256, перезапускает
+и проверяет службу; только после успешного запуска журнал удаляется. Если
+служба не подтверждена (включая timeout stop с неоднозначным исходом), журнал,
+update-state и request сохраняются для повторного recovery; restart обязан
+подтвердить работу старой службы. Подтверждённая `committed`-транзакция
+очищается без отката, но также проверяет/поднимает службу. При неуспешном
+запуске или health-check нового агента выполняется rollback с раздельными
+ошибками восстановления файла и запуска предыдущей службы; ошибка запуска
+старой службы не игнорируется.
+
+Замена и recovery сериализуются эксклюзивным межпроцессным lock-файлом
+`<installed>.update-lock` (flock на Linux, LockFileEx на Windows). Lock
+освобождается ОС при kill/crash процесса, ожидание ограничено, а повторный
+вход из того же процесса возвращает busy без изменения файлов и службы.
+Поэтому boot-unit, SCM recovery и watchdog не могут откатить ещё выполняющуюся
+живую транзакцию; после гибели updater следующий запуск восстанавливает
+журнал.
+
+Проверка `version` кандидата ограничена 5 секундами, а команды управления
+службой и ожидания SCM — 30 секундами. Внешние команды запускаются в отдельной
+process group (Unix) с ограниченным `WaitDelay` и принудительным завершением
+группы, поэтому наследование stdout дочерним процессом не может удержать
+timeout.
+
+Новая установка создаёт recovery helper, launcher, systemd boot-unit с
+`[Install] WantedBy=multi-user.target` и Windows recovery task. Для уже
+установленных систем privileged entry (`apply-update`/recovery helper на Linux,
+служба и updater на Windows) до начала новой транзакции автоматически
+мигрирует launcher/unit/watcher: на Linux напрямую или через privileged
+transient unit (`systemd-run`) при read-only sandbox, на SysV переписывает и
+перезапускает updater watcher; конфигурация и очередь не меняются.
+Непривилегированный `run` не изменяет системные unit-файлы. Helper также
+создаётся первым доверенным root-запуском, а `.previous` старого формата
+восстанавливается без выполнения старого бинарника.
+
+Переход с версии, чей updater ещё не знает журнал и helper, невозможно
+защитить задним числом внутри самого первого обновления: старый updater
+выполняет первую замену по-старому, и только после успешного запуска новой
+версии её privileged entry мигрирует launcher/unit/watcher. Все последующие
+обновления защищены автоматически; для немедленной защиты первого перехода
+можно заранее повторно применить `install.sh`.
 
 Диагностика Linux updater:
 

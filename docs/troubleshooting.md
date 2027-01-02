@@ -257,6 +257,17 @@ sudo journalctl -u mirvmon-agent-update.service -n 100 --no-pager
 sudo cat /var/lib/mirvmon-agent/update-state.json
 ```
 
+Незавершённая замена бинарника оставляет durable-журнал
+`/opt/mirvmon-agent/mirvmon-agent.update-transaction`, `.previous` и lock-файл
+`.update-lock` (блокировка освобождается ОС при завершении процесса). Доверенный
+`/opt/mirvmon-agent/mirvmon-agent-recovery recover-update --installed
+/opt/mirvmon-agent/mirvmon-agent` автоматически запускается update-service,
+SysV watcher и enabled boot-unit, восстанавливает предыдущий бинарник и
+перезапускает службу; на Windows recovery выполняют watchdog, SCM failure
+actions и boot task. Активная транзакция защищена lock от параллельного
+rollback. Журнал сохраняется до подтверждённого запуска службы. Не удаляйте
+`.previous`, helper и журнал вручную до диагностики.
+
 ### Однократное восстановление старого Linux-агента v0.4.5
 
 У `v0.4.5` локальный update state мог остаться в `awaiting_restart` уже после
