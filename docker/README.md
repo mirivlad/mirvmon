@@ -44,13 +44,21 @@ option, while a new version tag always forces the pull by itself. Verify what
 the host actually holds with
 `docker image inspect <image> --format '{{index .RepoDigests 0}}'`.
 
-Pushing a `vX.Y.Z` Git tag publishes `linux/amd64` and `linux/arm64` images to
-GHCR with semver tags, SBOM, and provenance. Prerelease tags do not move
-`latest`. Make the GHCR package public after its first publication, or
-configure registry credentials in Portainer.
+Pushing a `vX.Y.Z` Git tag builds one `linux/amd64` and `linux/arm64` OCI
+layout with SBOM and provenance, scans the exact layout and its pinned database
+image first, publishes the multi-arch image only by digest, verifies the remote
+digest and scans it again, and only then publishes the GitHub Release and
+promotes tags. `latest`, stable branch and floating aliases are updated only
+from confirmed published stable releases; prerelease and older backport tags
+never move them backwards. Make the GHCR package public after its first
+publication, or configure registry credentials in Portainer.
 
 The production Compose file pulls a published image and contains no `build`
 step. This works with local and remote Portainer Docker environments.
+
+Release images are scanned with Trivy in CI before tag promotion; the gate,
+exceptions and before/after audit are documented in
+[`docs/docker-image-security.md`](../docs/docker-image-security.md).
 
 ## Local build
 
@@ -136,6 +144,13 @@ docker compose -f docker/docker-compose.yml exec -T db \
   pg_dump --format=custom --no-owner --username="$DB_USERNAME" "$DB_NAME" \
   > mirvmon.dump
 ```
+
+Patch upgrades inside the TimescaleDB 2.28 line (for example `2.28.3-pg17` to
+`2.28.5-pg17`) keep the same volume. Take a backup, stop the stack, deploy the
+new pinned DB image, run `ALTER EXTENSION timescaledb UPDATE;` in the database,
+then start the app; the existing migrations remain checksum-protected and
+idempotent. The isolated upgrade path is covered by
+`tests/Acceptance/run-db-upgrade.sh`.
 
 Контейнер `app` запускает под `supervisord` семь процессов от
 непривилегированного пользователя: FrankenPHP, `connectivity-worker`,

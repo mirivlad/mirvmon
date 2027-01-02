@@ -87,15 +87,17 @@ final class DocumentationContractTest extends TestCase
         self::assertStringNotContainsString('mysqldump', $readme);
     }
 
-    public function testReleaseWorkflowRequiresNotesAndPublishesAfterImageManifest(): void
+    public function testReleaseWorkflowRequiresNotesAndPublishesAfterVerifiedImage(): void
     {
         $root = dirname(__DIR__, 2);
         $ci = (string) file_get_contents($root . '/.github/workflows/ci.yml');
         $release = (string) file_get_contents($root . '/.github/workflows/release.yml');
+        $lifecycle = (string) file_get_contents($root . '/tools/release_lifecycle.py');
 
         self::assertStringContainsString('notes="docs/releases/${GITHUB_REF_NAME}.md"', $ci);
-        self::assertStringContainsString('needs: publish-manifest', $ci);
-        self::assertStringContainsString('gh release create "$tag"', $ci);
+        self::assertStringContainsString('needs: publish-image', $ci);
+        self::assertStringContainsString('tools/release_lifecycle.py', $ci);
+        self::assertStringContainsString('mirvmon-image-digest', $lifecycle);
         self::assertStringContainsString('permissions:', $ci);
         self::assertStringContainsString('contents: write', $ci);
 

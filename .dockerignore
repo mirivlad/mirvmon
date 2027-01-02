@@ -14,6 +14,9 @@ tests
 .playwright-mcp
 .phpunit.cache
 docs
+tools
+.trivyignore.yaml
+.trivyignore-db.yaml
 package.json
 package-lock.json
 phpunit.xml

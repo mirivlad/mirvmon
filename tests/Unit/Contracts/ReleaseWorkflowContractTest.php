@@ -8,50 +8,19 @@ use PHPUnit\Framework\TestCase;
 
 final class ReleaseWorkflowContractTest extends TestCase
 {
-    public function testFourComponentHotfixTagsArePublishedLikeNormalReleases(): void
+    public function testFourComponentHotfixTagsAreHandledByReleaseLifecycle(): void
     {
-        $workflow = (string) file_get_contents(
-            dirname(__DIR__, 3) . '/.github/workflows/ci.yml'
-        );
+        $root = dirname(__DIR__, 3);
+        $script = (string) file_get_contents($root . '/tools/release_lifecycle.py');
+        $ci = (string) file_get_contents($root . '/.github/workflows/ci.yml');
 
         self::assertStringContainsString(
-            '- "v[0-9]+.[0-9]+.[0-9]+.[0-9]+"',
-            $workflow
+            'r"^v(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$"',
+            $script
         );
-        self::assertSame(
-            2,
-            substr_count(
-                $workflow,
-                'type=match,pattern=^v([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)$,group=1'
-            )
-        );
-        self::assertSame(
-            2,
-            substr_count(
-                $workflow,
-                'type=match,pattern=^v([0-9]+\\.[0-9]+\\.[0-9]+)\\.[0-9]+$,group=1'
-            )
-        );
-        self::assertSame(
-            2,
-            substr_count(
-                $workflow,
-                'type=match,pattern=^v([0-9]+\\.[0-9]+)\\.[0-9]+\\.[0-9]+$,group=1'
-            )
-        );
-        self::assertSame(
-            2,
-            substr_count(
-                $workflow,
-                'type=match,pattern=^v([0-9]+)\\.[0-9]+\\.[0-9]+\\.[0-9]+$,group=1'
-            )
-        );
-        self::assertSame(
-            2,
-            substr_count(
-                $workflow,
-                "type=raw,value=latest,enable=\${{ !contains(github.ref_name, '-') }}"
-            )
-        );
+        self::assertStringContainsString('tags', $script);
+        self::assertStringContainsString('latest', $script);
+        self::assertStringContainsString('tools/release_lifecycle.py', $ci);
+        self::assertStringNotContainsString('docker/metadata-action', $ci);
     }
 }
