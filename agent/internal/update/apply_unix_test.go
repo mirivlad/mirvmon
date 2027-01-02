@@ -82,7 +82,7 @@ func assertChildExited(t *testing.T, pidPath string) {
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		if processExitedOrZombie(pid) {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -90,6 +90,22 @@ func assertChildExited(t *testing.T, pidPath string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func processExitedOrZombie(pid int) bool {
+	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		return true
+	}
+	contents, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	text := string(contents)
+	index := strings.LastIndex(text, ")")
+	if index < 0 || index+2 >= len(text) {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(text[index+1:]), "Z")
 }
 
 func TestCheckCandidateIdentityValidatesOutput(t *testing.T) {
