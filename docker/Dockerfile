@@ -1,6 +1,6 @@
 ARG APP_VERSION=v0.0.0-development
 
-FROM --platform=$BUILDPLATFORM golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36 AS agent-modern
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS agent-modern
 
 ARG APP_VERSION
 
@@ -81,7 +81,7 @@ FROM scratch AS agent-dist
 
 COPY --from=agent-manifest /out /out
 
-FROM --platform=$BUILDPLATFORM composer:2.10.2@sha256:d020706319701a44468968321dccd0fce6620190159a7a9ec195d78e6e971c71 AS vendor
+FROM --platform=$BUILDPLATFORM composer:2.10.3@sha256:2cf275428757e5435a667bfc0d038b14520ca02be2b1b70d44a05c8c19e2de48 AS vendor
 
 WORKDIR /app
 
@@ -103,12 +103,12 @@ RUN composer dump-autoload \
     --classmap-authoritative \
     --no-interaction
 
-FROM dunglas/frankenphp:1.13.2-php8.5-trixie
+FROM dunglas/frankenphp:1.14.3-php8.5-trixie@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb
 
 ARG APP_VERSION
 
-# PHP2Shell and FrankenPHP security update; reject stale base images.
-RUN php -r 'exit(version_compare(PHP_VERSION, "8.5.12", ">=") ? 0 : 1);'
+# PHP and FrankenPHP security updates; reject stale base images.
+RUN php -r 'exit(version_compare(PHP_VERSION, "8.5.14", ">=") ? 0 : 1);'
 
 USER root
 
@@ -127,6 +127,26 @@ RUN apt-get update \
         opcache \
         pcntl \
         pdo_pgsql \
+    # Compiler/header packages are only needed to build the PHP extensions.
+    # Purge them from the runtime image together with kernel headers that
+    # otherwise keep stale, unused Debian CVE entries in image scans.
+    && apt-get purge -y --auto-remove \
+        autoconf \
+        binutils \
+        cpp \
+        dpkg-dev \
+        file \
+        g++ \
+        gcc \
+        libc-dev-bin \
+        libc6-dev \
+        libgcc-14-dev \
+        libstdc++-14-dev \
+        linux-libc-dev \
+        make \
+        pkg-config \
+        pkgconf \
+        re2c \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

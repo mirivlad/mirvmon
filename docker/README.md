@@ -52,6 +52,10 @@ configure registry credentials in Portainer.
 The production Compose file pulls a published image and contains no `build`
 step. This works with local and remote Portainer Docker environments.
 
+Release images are scanned with Trivy in CI before tag promotion; the gate,
+exceptions and before/after audit are documented in
+[`docs/docker-image-security.md`](../docs/docker-image-security.md).
+
 ## Local build
 
 The optional build overlay compiles the image from the checked-out source:

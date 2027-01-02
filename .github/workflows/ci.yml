@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 20
     services:
       timescaledb:
-        image: timescale/timescaledb:2.28.3-pg17@sha256:9372c578c11ea83c56e4a8f7af6ec4156646722d270f5ade79559ccb101161a9
+        image: timescale/timescaledb:2.28.5-pg17@sha256:0851c38001aa5468ff0534a4eeac72e28a91c68f183bc70a01459a4bc1e8f135
         env:
           POSTGRES_DB: mirvmon_test
           POSTGRES_USER: mirvmon
@@ -109,8 +109,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - go: "1.26.6"
-            image: golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36
+          - go: "1.26.12"
+            image: golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0
           # Intentional compatibility pin for Windows 7/8 and Server 2008 R2/2012.
           - go: "1.20.14"
             image: golang:1.20.14-bookworm@sha256:9fa9101141c01e9440216d32eb2b380b3c3079bea07aeab3546020cc91b3662c
@@ -151,6 +151,9 @@ jobs:
             -f docker/docker-compose.build.yml \
             config --quiet
 
+      - name: Test image security policy
+        run: python3 -m unittest discover -s tests/Security -p 'test_*.py' -v
+
       - name: Configure Buildx
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
@@ -160,12 +163,30 @@ jobs:
           context: .
           file: docker/Dockerfile
           platforms: linux/amd64
+          pull: true
           build-args: |
             APP_VERSION=${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-ci' }}
           load: true
           tags: mirvmon:test
           cache-from: type=gha,scope=release-linux-amd64
           cache-to: type=gha,mode=max,scope=release-linux-amd64
+
+      - name: Install Trivy
+        env:
+          TRIVY_VERSION: 0.77.0
+        run: |
+          set -euo pipefail
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          mkdir -p /tmp/trivy-scan
+          cd /tmp/trivy-scan
+          curl -fsSLO "${base_url}/${archive}"
+          curl -fsSLO "${base_url}/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " ${archive}$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -
+          sudo tar -xzf "${archive}" -C /usr/local/bin trivy
+
+      - name: Scan final image
+        run: bash tools/check_image_security.sh mirvmon:test linux/amd64
 
       - name: Full backup and disaster recovery acceptance
         run: tests/Acceptance/run-backup-dr.sh
@@ -187,12 +208,30 @@ jobs:
           context: .
           file: docker/Dockerfile
           platforms: linux/arm64
+          pull: true
           build-args: |
             APP_VERSION=${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-ci' }}
           load: true
           tags: mirvmon:test-arm64
           cache-from: type=gha,scope=release-linux-arm64
           cache-to: type=gha,mode=max,scope=release-linux-arm64
+
+      - name: Install Trivy
+        env:
+          TRIVY_VERSION: 0.77.0
+        run: |
+          set -euo pipefail
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          mkdir -p /tmp/trivy-scan
+          cd /tmp/trivy-scan
+          curl -fsSLO "${base_url}/${archive}"
+          curl -fsSLO "${base_url}/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " ${archive}$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -
+          sudo tar -xzf "${archive}" -C /usr/local/bin trivy
+
+      - name: Scan final arm64 image
+        run: bash tools/check_image_security.sh mirvmon:test-arm64 linux/arm64
 
   release-notes:
     name: Release notes
@@ -262,13 +301,14 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
-      - name: Build and publish platform image
+      - name: Build and publish platform image by digest
         id: build
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
           file: docker/Dockerfile
           platforms: ${{ matrix.platform }}
+          pull: true
           build-args: |
             APP_VERSION=${{ github.ref_name }}
           outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
@@ -277,6 +317,31 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
           provenance: mode=max
           sbom: true
+
+      - name: Install Trivy
+        env:
+          TRIVY_VERSION: 0.77.0
+        run: |
+          set -euo pipefail
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          mkdir -p /tmp/trivy-scan
+          cd /tmp/trivy-scan
+          curl -fsSLO "${base_url}/${archive}"
+          curl -fsSLO "${base_url}/trivy_${TRIVY_VERSION}_checksums.txt"
+          grep " ${archive}$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -
+          sudo tar -xzf "${archive}" -C /usr/local/bin trivy
+
+      - name: Scan published digest before tag promotion
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          TRIVY_IMAGE_SRC: remote
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$IMAGE_DIGEST"
+          echo "Scanning ghcr.io/${{ github.repository }}@${IMAGE_DIGEST}"
+          bash tools/check_image_security.sh "ghcr.io/${{ github.repository }}@${IMAGE_DIGEST}" "${{ matrix.platform }}"
 
       - name: Export image digest
         run: |
@@ -297,7 +362,15 @@ jobs:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: mirvmon-ghcr-publish
+      cancel-in-progress: false
     steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
       - name: Download image digests
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -331,23 +404,64 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
+      - name: Decide whether latest may be promoted
+        id: latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            echo "allow=false" >> "$GITHUB_OUTPUT"
+            echo "Prerelease tag does not move latest."
+            exit 0
+          fi
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid stable release tag: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          highest="$(git tag --list 'v*' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$' \
+            | sort -V | tail -n 1)"
+          if [ "$highest" = "$GITHUB_REF_NAME" ]; then
+            echo "allow=true" >> "$GITHUB_OUTPUT"
+            echo "Current tag is the highest stable release tag; latest may be promoted."
+          else
+            echo "allow=false" >> "$GITHUB_OUTPUT"
+            echo "Current tag $GITHUB_REF_NAME is older than $highest; latest stays on the newest verified release."
+          fi
+
       - name: Create and publish multi-arch manifest
         env:
           IMAGE: ghcr.io/${{ github.repository }}
           TAGS: ${{ steps.metadata.outputs.tags }}
+          ALLOW_LATEST: ${{ steps.latest.outputs.allow }}
         run: |
           set -euo pipefail
 
+          latest_tag="${IMAGE}:latest"
           tag_args=()
           while IFS= read -r tag; do
-            [ -n "$tag" ] && tag_args+=(--tag "$tag")
+            [ -n "$tag" ] || continue
+            if [ "$tag" = "$latest_tag" ] && [ "$ALLOW_LATEST" != "true" ]; then
+              echo "Skipping latest promotion for $GITHUB_REF_NAME"
+              continue
+            fi
+            tag_args+=(--tag "$tag")
           done <<< "$TAGS"
+          if [ "${#tag_args[@]}" -eq 0 ]; then
+            echo "No publication tags resolved." >&2
+            exit 1
+          fi
 
           source_args=()
           for digest_file in "${{ runner.temp }}/digests/"*; do
             digest="$(cat "$digest_file")"
+            test -n "$digest"
             source_args+=("${IMAGE}@${digest}")
           done
+          if [ "${#source_args[@]}" -eq 0 ]; then
+            echo "No scanned image digests found." >&2
+            exit 1
+          fi
 
           docker buildx imagetools create "${tag_args[@]}" "${source_args[@]}"
 

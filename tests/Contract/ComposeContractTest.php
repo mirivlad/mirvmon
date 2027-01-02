@@ -34,7 +34,7 @@ final class ComposeContractTest extends TestCase
         $database = $this->serviceBlock('db');
 
         self::assertStringContainsString(
-            'timescale/timescaledb:2.28.3-pg17@sha256:9372c578c11ea83c56e4a8f7af6ec4156646722d270f5ade79559ccb101161a9',
+            'timescale/timescaledb:2.28.5-pg17@sha256:0851c38001aa5468ff0534a4eeac72e28a91c68f183bc70a01459a4bc1e8f135',
             $database
         );
         self::assertStringContainsString('healthcheck:', $database);
@@ -84,17 +84,22 @@ final class ComposeContractTest extends TestCase
     public function testRuntimeImagesAreCurrentAndSecured(): void
     {
         self::assertStringContainsString(
-            'dunglas/frankenphp:1.13.2-php8.5-trixie',
+            'dunglas/frankenphp:1.14.3-php8.5-trixie@sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb',
             $this->dockerfile
         );
         self::assertStringContainsString(
-            'version_compare(PHP_VERSION, "8.5.12", ">=")',
+            'version_compare(PHP_VERSION, "8.5.14", ">=")',
             $this->dockerfile
         );
         self::assertStringContainsString(
-            'composer:2.10.2@sha256:d020706319701a44468968321dccd0fce6620190159a7a9ec195d78e6e971c71',
+            'composer:2.10.3@sha256:2cf275428757e5435a667bfc0d038b14520ca02be2b1b70d44a05c8c19e2de48',
             $this->dockerfile
         );
+        self::assertStringContainsString(
+            'apt-get purge -y --auto-remove',
+            $this->dockerfile
+        );
+        self::assertStringContainsString('linux-libc-dev', $this->dockerfile);
     }
 
     public function testNonReleaseContainerVersionsStillMatchAgentManifestContract(): void
@@ -109,7 +114,7 @@ final class ComposeContractTest extends TestCase
     public function testNativeAgentArtifactsAreBuiltFromPinnedGoToolchains(): void
     {
         self::assertStringContainsString(
-            'golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36',
+            'golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0',
             $this->dockerfile
         );
         self::assertStringContainsString(

@@ -2,7 +2,7 @@
 set -eu
 
 image="${MIRVMON_IMAGE:-mirvmon:test}"
-db_image="timescale/timescaledb:2.28.3-pg17@sha256:9372c578c11ea83c56e4a8f7af6ec4156646722d270f5ade79559ccb101161a9"
+db_image="timescale/timescaledb:2.28.5-pg17@sha256:0851c38001aa5468ff0534a4eeac72e28a91c68f183bc70a01459a4bc1e8f135"
 network="mirvmon-dr-acceptance-$$"
 database_container="mirvmon-dr-db-$$"
 password="integration-only-dr-password"

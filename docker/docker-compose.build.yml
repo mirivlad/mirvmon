@@ -11,5 +11,5 @@ services:
         NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1}"
 
   db:
-    image: timescale/timescaledb:2.28.3-pg17
+    image: timescale/timescaledb:2.28.5-pg17@sha256:0851c38001aa5468ff0534a4eeac72e28a91c68f183bc70a01459a4bc1e8f135
     pull_policy: missing
