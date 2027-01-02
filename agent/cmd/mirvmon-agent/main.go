@@ -64,6 +64,8 @@ func execute(arguments []string, stdout, stderr io.Writer) int {
 		return executeRecover(arguments[1:], stderr)
 	case "recover-watch":
 		return executeRecoverWatch(arguments[1:], stderr)
+	case "configure-recovery":
+		return executeConfigureRecovery(arguments[1:], stderr)
 	default:
 		fmt.Fprintln(stderr, "unknown command")
 		return exitInvalid
@@ -152,9 +154,11 @@ func executeApply(arguments []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent update recovery helper failed")
 		return exitRuntime
 	}
-	if err := update.ConfigureServiceRecovery(*installedPath); err != nil {
-		fmt.Fprintln(stderr, "agent update recovery configuration failed")
-		return exitRuntime
+	if update.ShouldConfigureServiceRecovery(*installedPath) {
+		if err := update.ConfigureServiceRecovery(*installedPath); err != nil {
+			fmt.Fprintln(stderr, "agent update recovery configuration failed")
+			return exitRuntime
+		}
 	}
 	configuration, _, err := config.Load(*configPath)
 	if err != nil {
@@ -183,7 +187,7 @@ func executeApply(arguments []string, stderr io.Writer) int {
 	if applyErr != nil {
 		state, errorCode = update.StateFailed, "apply_failed"
 	}
-	if applyErr != nil && errors.Is(applyErr, update.ErrRecoveryPending) {
+	if applyErr != nil && (errors.Is(applyErr, update.ErrRecoveryPending) || errors.Is(applyErr, update.ErrUpdateLocked)) {
 		fmt.Fprintln(stderr, "agent update recovery pending")
 		return exitRuntime
 	}
@@ -200,12 +204,34 @@ func executeRecover(arguments []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("recover-update", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	installedPath := flags.String("installed", "", "installed executable")
+	ensureService := flags.Bool("ensure-service", false, "ensure the installed agent service is running")
 	if err := flags.Parse(arguments); err != nil || *installedPath == "" || flags.NArg() != 0 {
 		fmt.Fprintln(stderr, "invalid update recovery arguments")
 		return exitInvalid
 	}
-	if err := update.RecoverInterrupted(*installedPath); err != nil {
+	var err error
+	if *ensureService {
+		err = update.RecoverInterruptedAndEnsureService(*installedPath)
+	} else {
+		err = update.RecoverInterrupted(*installedPath)
+	}
+	if err != nil {
 		fmt.Fprintln(stderr, "agent update recovery failed")
+		return exitRuntime
+	}
+	return exitSuccess
+}
+
+func executeConfigureRecovery(arguments []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("configure-recovery", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	installedPath := flags.String("installed", "", "installed executable")
+	if err := flags.Parse(arguments); err != nil || *installedPath == "" || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "invalid recovery configuration arguments")
+		return exitInvalid
+	}
+	if err := update.ApplyRecoveryIntegration(*installedPath); err != nil {
+		fmt.Fprintln(stderr, "agent update recovery configuration failed")
 		return exitRuntime
 	}
 	return exitSuccess
@@ -224,11 +250,16 @@ func executeRecoverWatch(arguments []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent update recovery wait failed")
 		return exitRuntime
 	}
-	if err := update.RecoverInterruptedAndEnsureService(*installedPath); err != nil {
-		fmt.Fprintln(stderr, "agent update recovery failed")
-		return exitRuntime
+	var recoveryErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		recoveryErr = update.RecoverInterruptedAndEnsureService(*installedPath)
+		if recoveryErr == nil {
+			return exitSuccess
+		}
+		time.Sleep(time.Second)
 	}
-	return exitSuccess
+	fmt.Fprintln(stderr, "agent update recovery failed")
+	return exitRuntime
 }
 
 func executeMigrate(arguments []string, stderr io.Writer) int {

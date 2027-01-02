@@ -261,3 +261,100 @@ func writePreparedTransaction(t *testing.T, installed, oldContents, newContents 
 		t.Fatal(err)
 	}
 }
+
+func TestRecoveryDoesNotRollbackActiveUpdaterReentrant(t *testing.T) {
+	directory := t.TempDir()
+	installed := filepath.Join(directory, "agent")
+	staged := filepath.Join(directory, "candidate")
+	writeTestFile(t, installed, "old", 0755)
+	writeTestFile(t, staged, "new", 0700)
+	previousService := platformService
+	noop := func() error { return nil }
+	platformService = serviceOperations{stop: noop, restart: noop, ensure: noop}
+	defer func() { platformService = previousService }()
+	recoveryErr := error(nil)
+	hooks := replaceHooks{point: func(point string) error {
+		if point != "after-replace" {
+			return nil
+		}
+		recoveryErr = RecoverInterrupted(installed)
+		assertFileContents(t, installed, "new")
+		return nil
+	}}
+	if err := replaceExecutableWithHooks(staged, installed, noop, noop, noop, noop, hooks); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(recoveryErr, ErrUpdateLocked) {
+		t.Fatalf("concurrent recovery error=%v, want ErrUpdateLocked", recoveryErr)
+	}
+	assertFileContents(t, installed, "new")
+	assertFileMode(t, installed+".update-lock", 0600)
+	// The lock is released after the transaction completes.
+	if err := RecoverInterrupted(installed); err != nil {
+		t.Fatalf("recovery after transaction release: %v", err)
+	}
+}
+
+func TestRecoverInterruptedAmbiguousStopTimeout(t *testing.T) {
+	for _, withRestartFailure := range []bool{false, true} {
+		name := "restart-confirms-service"
+		if withRestartFailure {
+			name = "restart-failure-keeps-journal"
+		}
+		t.Run(name, func(t *testing.T) {
+			directory := t.TempDir()
+			installed := filepath.Join(directory, "agent")
+			writePreparedTransaction(t, installed, "old-good", "new-unconfirmed")
+			fake := &fakeServiceOperations{
+				stopErr: errors.New("stop command timed out; outcome unknown"),
+			}
+			if withRestartFailure {
+				fake.restartErr = errors.New("restart failed")
+			}
+			err := error(nil)
+			withPlatformService(t, fake, func() {
+				err = RecoverInterrupted(installed)
+			})
+			assertFileContents(t, installed, "old-good")
+			if fake.stops != 1 || fake.restarts != 1 {
+				t.Fatalf("service calls stops=%d restarts=%d", fake.stops, fake.restarts)
+			}
+			if withRestartFailure {
+				if !errors.Is(err, ErrRecoveryPending) {
+					t.Fatalf("err=%v", err)
+				}
+				if _, exists, readErr := readReplaceTransaction(replaceTransactionPath(installed)); readErr != nil || !exists {
+					t.Fatalf("journal lost on ambiguous stop/restart failure: exists=%v err=%v", exists, readErr)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("restart confirmation err=%v", err)
+				}
+				if _, exists, readErr := readReplaceTransaction(replaceTransactionPath(installed)); readErr != nil || exists {
+					t.Fatalf("journal after confirmed service recovery: exists=%v err=%v", exists, readErr)
+				}
+			}
+		})
+	}
+}
+
+func TestRecoverInterruptedAndEnsureServiceRestartsCrashedServiceWithoutJournal(t *testing.T) {
+	directory := t.TempDir()
+	installed := filepath.Join(directory, "agent")
+	writeTestFile(t, installed, "old-good", 0755)
+	fake := &fakeServiceOperations{}
+	withPlatformService(t, fake, func() {
+		if err := RecoverInterruptedAndEnsureService(installed); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if fake.ensures != 1 || fake.stops != 0 || fake.restarts != 0 {
+		t.Fatalf("service calls stops=%d restarts=%d ensures=%d", fake.stops, fake.restarts, fake.ensures)
+	}
+	fake.ensureErr = errors.New("service restart failed")
+	withPlatformService(t, fake, func() {
+		if err := RecoverInterruptedAndEnsureService(installed); !errors.Is(err, ErrRecoveryPending) {
+			t.Fatalf("err=%v", err)
+		}
+	})
+}

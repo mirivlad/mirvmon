@@ -23,6 +23,15 @@ var platformService = platformServiceOperations()
 // staged candidate. The journal is removed only after the restored file and
 // the restarted service have been verified.
 func RecoverInterrupted(installedPath string) error {
+	unlock, err := acquireUpdateLock(installedPath)
+	if err != nil {
+		return errors.Join(ErrRecoveryPending, err)
+	}
+	defer unlock()
+	return recoverInterruptedLocked(installedPath)
+}
+
+func recoverInterruptedLocked(installedPath string) error {
 	txPath := replaceTransactionPath(installedPath)
 	tx, exists, err := readReplaceTransaction(txPath)
 	if err != nil {
@@ -40,11 +49,16 @@ func RecoverInterrupted(installedPath string) error {
 	return recoverLegacyMissingInstalled(installedPath)
 }
 
-// RecoverInterruptedAndEnsureService is used by the Windows watchdog after the
-// update helper exits: it recovers a pending journal and also restarts an
+// RecoverInterruptedAndEnsureService is used by the Windows watchdog and SCM
+// recovery command: it recovers a pending journal and also restarts an
 // unchanged installed agent if a crash happened after stopping the service.
 func RecoverInterruptedAndEnsureService(installedPath string) error {
-	if err := RecoverInterrupted(installedPath); err != nil {
+	unlock, err := acquireUpdateLock(installedPath)
+	if err != nil {
+		return errors.Join(ErrRecoveryPending, err)
+	}
+	defer unlock()
+	if err := recoverInterruptedLocked(installedPath); err != nil {
 		return err
 	}
 	if platformService.ensure == nil {

@@ -4,6 +4,9 @@ package update
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -14,9 +17,17 @@ import (
 
 const windowsRecoveryTask = "MirvMon Agent Recovery"
 
-func recoveryCommand(installedPath string) string {
+func recoveryCommand(installedPath string, ensureService bool) string {
 	helper := RecoveryHelperPath(installedPath)
-	return syscall.EscapeArg(helper) + " recover-update --installed " + syscall.EscapeArg(installedPath)
+	command := syscall.EscapeArg(helper) + " recover-update --installed " + syscall.EscapeArg(installedPath)
+	if ensureService {
+		command += " --ensure-service"
+	}
+	return command
+}
+
+func ApplyRecoveryIntegration(installedPath string) error {
+	return ConfigureServiceRecovery(installedPath)
 }
 
 // ConfigureServiceRecovery registers the trusted recovery helper with SCM
@@ -33,7 +44,7 @@ func ConfigureServiceRecovery(installedPath string) error {
 		return err
 	}
 	defer service.Close()
-	command, err := syscall.UTF16PtrFromString(recoveryCommand(installedPath))
+	command, err := syscall.UTF16PtrFromString(recoveryCommand(installedPath, true))
 	if err != nil {
 		return fmt.Errorf("encode recovery command: %w", err)
 	}
@@ -82,7 +93,7 @@ func ConfigureServiceRecovery(installedPath string) error {
 		"/SC", "ONSTART",
 		"/RU", "SYSTEM",
 		"/RL", "HIGHEST",
-		"/TR", recoveryCommand(installedPath),
+		"/TR", recoveryCommand(installedPath, false),
 		"/F",
 	); err != nil {
 		return fmt.Errorf("configure boot recovery task: %w", err)
@@ -94,5 +105,20 @@ func PlatformEnsureRecoveryIntegration(installedPath string) error {
 	if err := EnsureRecoveryHelper(installedPath); err != nil {
 		return err
 	}
+	if !ShouldConfigureServiceRecovery(installedPath) {
+		return nil
+	}
 	return ConfigureServiceRecovery(installedPath)
+}
+
+func ShouldConfigureServiceRecovery(installedPath string) bool {
+	programFiles := os.Getenv("ProgramW6432")
+	if programFiles == "" {
+		programFiles = os.Getenv("ProgramFiles")
+	}
+	if programFiles == "" {
+		return false
+	}
+	expected := filepath.Join(programFiles, "MirvMon", "Agent", "mirvmon-agent.exe")
+	return strings.EqualFold(filepath.Clean(installedPath), filepath.Clean(expected))
 }

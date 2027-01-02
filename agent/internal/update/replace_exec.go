@@ -38,6 +38,11 @@ func replaceExecutableWithHooks(
 		}
 		return restart()
 	}
+	unlock, err := acquireUpdateLock(installed)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	txPath := replaceTransactionPath(installed)
 	backup := replaceBackupPath(installed)
@@ -95,11 +100,7 @@ func replaceExecutableWithHooks(
 	}
 	if beforeReplace != nil {
 		if err := beforeReplace(); err != nil {
-			removeErr := removeReplaceTransaction(txPath)
-			if removeErr != nil {
-				return errors.Join(fmt.Errorf("stop installed agent: %w", err), fmt.Errorf("clean update transaction: %w", removeErr))
-			}
-			return fmt.Errorf("stop installed agent: %w", err)
+			return abortFreshTransaction(fmt.Errorf("stop installed agent: %w", err), txPath, installed, restartService)
 		}
 	}
 	if err := point("after-stop"); err != nil {

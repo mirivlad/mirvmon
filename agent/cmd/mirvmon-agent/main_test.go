@@ -237,3 +237,15 @@ func TestExecuteApplyInstallsRecoveryHelperBeforeConfig(t *testing.T) {
 		t.Fatalf("recovery helper not installed: %v", err)
 	}
 }
+
+func TestExecuteConfigureRecoveryRejectsIncompleteArgumentsWithoutLeaking(t *testing.T) {
+	secret := strings.Repeat("a", 64)
+	var stdout, stderr bytes.Buffer
+	code := execute([]string{"configure-recovery", secret}, &stdout, &stderr)
+	if code != exitInvalid {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), secret) {
+		t.Fatalf("arguments leaked: %q", stderr.String())
+	}
+}

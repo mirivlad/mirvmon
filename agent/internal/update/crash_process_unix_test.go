@@ -386,3 +386,96 @@ func readServiceLog(t *testing.T, path string) string {
 	}
 	return string(contents)
 }
+
+func TestConcurrentRecoveryWaitsForActiveUpdaterAndKillReleasesLock(t *testing.T) {
+	fixture := newProcessFixture(t)
+	command, done, stderr := startHelperUntilReady(t, "apply", fixture, map[string]string{
+		"MIRVMON_CRASH_POINT": "after-replace",
+	})
+	defer func() {
+		if command.ProcessState == nil {
+			_ = command.Process.Kill()
+			<-done
+		}
+	}()
+	assertFileMode(t, fixture.installed+".update-lock", 0600)
+	truncateFile(t, fixture.logPath)
+
+	started := time.Now()
+	blocked := runHelperProcess(t, "recover", fixture, nil)
+	elapsed := time.Since(started)
+	if blocked.exitCode == 0 {
+		t.Fatalf("recovery succeeded while updater held the lock: %s", blocked.stderr)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("lock wait was not bounded: %s", elapsed)
+	}
+	contents, err := os.ReadFile(fixture.installed)
+	if err != nil || string(contents) == "old-good" {
+		t.Fatalf("concurrent recovery rolled back active updater: installed=%q err=%v", contents, err)
+	}
+	if _, exists, readErr := readReplaceTransaction(replaceTransactionPath(fixture.installed)); readErr != nil || !exists {
+		t.Fatalf("journal changed by blocked recovery: exists=%v err=%v", exists, readErr)
+	}
+	if calls := readServiceLog(t, fixture.logPath); calls != "" {
+		t.Fatalf("blocked recovery touched service: %q", calls)
+	}
+
+	if err := command.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	truncateFile(t, fixture.logPath)
+	success := runHelperProcess(t, "recover", fixture, nil)
+	if success.exitCode != 0 {
+		t.Fatalf("recovery after killed updater failed: %s", success.stderr)
+	}
+	assertFileContents(t, fixture.installed, "old-good")
+	if _, exists, readErr := readReplaceTransaction(replaceTransactionPath(fixture.installed)); readErr != nil || exists {
+		t.Fatalf("journal after recovery: exists=%v err=%v", exists, readErr)
+	}
+	if calls := readServiceLog(t, fixture.logPath); calls != "stop\nrestart\n" {
+		t.Fatalf("recovery calls=%q", calls)
+	}
+	_ = stderr
+}
+
+func startHelperUntilReady(t *testing.T, mode string, fixture processFixture, extra map[string]string) (*exec.Cmd, <-chan error, *bytes.Buffer) {
+	t.Helper()
+	command := exec.Command(os.Args[0], "-test.run=^TestCrashHelperProcess$")
+	env := append(os.Environ(),
+		"MIRVMON_CRASH_HELPER="+mode,
+		"MIRVMON_HELPER_INSTALLED="+fixture.installed,
+		"MIRVMON_HELPER_REQUEST="+fixture.request,
+		"MIRVMON_FAKE_SERVICE_LOG="+fixture.logPath,
+		"MIRVMON_CRASH_READY="+fixture.readyPath,
+	)
+	for key, value := range extra {
+		env = append(env, key+"="+value)
+	}
+	command.Env = env
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.ReadFile(fixture.readyPath); err == nil {
+			return command, done, &stderr
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("helper exited before ready (%v): %s", err, stderr.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			_ = command.Process.Kill()
+			<-done
+			t.Fatalf("timeout waiting for helper ready: %s", stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

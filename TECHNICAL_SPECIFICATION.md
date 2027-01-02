@@ -139,11 +139,22 @@ notifications. Запоздалый допустимый sample записыва
   не откатывается, незавершённая восстанавливает `.previous`;
 - доверенный helper `<installed>-recovery` и команда `recover-update` выполняют
   recovery без сети, новой команды, staged и работоспособности нового бинарника
-  через Linux launcher/boot-unit/SysV watcher и Windows watchdog/SCM recovery
-  actions/boot task; журнал и update-state сохраняются, пока файл `.previous` не
-  восстановлен и служба не подтверждена; startup/health failure восстанавливает
-  `.previous` атомарной заменой с проверкой SHA-256 и отдельно сообщает ошибку
-  перезапуска предыдущей службы;
+  через Linux launcher/boot-unit (enableable `[Install]` unit, без ordering-
+  цикла) / SysV watcher и Windows watchdog/SCM recovery actions
+  (`--ensure-service` перезапускает службу после обычного crash без журнала) /
+  boot task; журнал и update-state сохраняются, пока файл `.previous` не
+  восстановлен и служба не подтверждена, включая неоднозначный timeout
+  остановки; startup/health failure восстанавливает `.previous` атомарной
+  заменой с проверкой SHA-256 и отдельно сообщает ошибку перезапуска
+  предыдущей службы;
+- замена/recovery сериализуются эксклюзивным межпроцессным lock-файлом
+  (flock/LockFileEx) с bounded wait и освобождением ОС при kill; reentrant
+  вызов не откатывает активную транзакцию;
+- privileged entry автоматически мигрирует launcher/units/watcher существующих
+  установок до новой транзакции (Linux напрямую или privileged transient unit
+  при read-only sandbox; SysV watcher; Windows service recovery/task) без
+  изменения config/queue; первый переход из updater, не знающего журнал,
+  защищается только начиная со следующего обновления либо повторным install.sh;
 - проверка `version` и команды управления службой ограничены по времени с
   завершением Unix process group и ограниченным `WaitDelay`; успех
   подтверждается новым metrics envelope с target version (либо более новой) и

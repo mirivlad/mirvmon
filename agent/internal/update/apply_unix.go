@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -45,12 +46,14 @@ func platformEnsureAgent() error {
 	return runLinuxAgentService("status")
 }
 
-// ConfigureServiceRecovery installs or refreshes platform recovery metadata.
-// Linux installers and update units already invoke the stable helper directly.
-func ConfigureServiceRecovery(string) error { return nil }
-
 // PlatformEnsureRecoveryIntegration is a Windows service-start migration hook.
 func PlatformEnsureRecoveryIntegration(string) error { return nil }
+
+// ShouldConfigureServiceRecovery limits runtime service migration to the
+// canonical root-installed agent path.
+func ShouldConfigureServiceRecovery(installedPath string) bool {
+	return filepath.Clean(installedPath) == "/opt/mirvmon-agent/mirvmon-agent"
+}
 
 // PlatformWaitForProcessExit is used by the Windows recovery watchdog.
 func PlatformWaitForProcessExit(int) error { return nil }

@@ -221,6 +221,9 @@ NoNewPrivileges=true
 PrivateTmp=true
 ReadOnlyDirectories=/
 ReadWriteDirectories=/opt/mirvmon-agent /var/lib/mirvmon-agent
+
+[Install]
+WantedBy=multi-user.target
 MIRVMON_RECOVERY_SERVICE
     chmod 0644 "$SERVICE_UNIT" "$UPDATE_PATH_UNIT" "$UPDATE_SERVICE_UNIT" "$RECOVERY_SERVICE_UNIT"
     systemctl daemon-reload

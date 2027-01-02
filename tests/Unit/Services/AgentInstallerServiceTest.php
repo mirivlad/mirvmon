@@ -74,6 +74,7 @@ final class AgentInstallerServiceTest extends TestCase
         self::assertStringContainsString('mirvmon-agent.update-transaction', $script);
         self::assertStringContainsString('recover-update --installed "$INSTALLED"', $script);
         self::assertStringContainsString('Restart=on-failure', $script);
+        self::assertStringContainsString('WantedBy=multi-user.target', $script);
 
         // Non-systemd Linux gets an LSB-compatible service and a privileged
         // fixed-purpose update watcher rather than losing self-update support.
@@ -96,5 +97,48 @@ final class AgentInstallerServiceTest extends TestCase
         self::assertStringNotContainsString('A systemd host is required.', $script);
         self::assertStringNotContainsString('python', mb_strtolower($script));
         self::assertStringNotContainsString('?token=', $script);
+    }
+
+    public function testLinuxRecoveryBootUnitCanBeEnabledInIsolatedSystemdRoot(): void
+    {
+        $script = $this->installer->linux('https://monitor.example', str_repeat('a', 64));
+        if (preg_match("/cat > \"\\\$RECOVERY_SERVICE_UNIT\" <<'MIRVMON_RECOVERY_SERVICE'\n(.*?)\nMIRVMON_RECOVERY_SERVICE\n/s", $script, $matches) !== 1) {
+            self::fail('Recovery unit heredoc is missing from the Linux installer.');
+        }
+        $unit = $matches[1];
+        self::assertStringContainsString('[Install]', $unit);
+        self::assertStringContainsString('WantedBy=multi-user.target', $unit);
+
+        exec('command -v systemctl 2>/dev/null', $output, $status);
+        if ($status !== 0) {
+            self::markTestSkipped('systemctl is unavailable.');
+        }
+        $root = sys_get_temp_dir() . '/mirvmon-unitroot-' . bin2hex(random_bytes(6));
+        $unitDir = $root . '/etc/systemd/system';
+        if (!mkdir($unitDir, 0755, true) && !is_dir($unitDir)) {
+            self::fail('Cannot create isolated unit root.');
+        }
+        try {
+            file_put_contents($unitDir . '/mirvmon-agent-recovery.service', $unit . "\n");
+            exec('systemctl --root=' . escapeshellarg($root) . ' enable mirvmon-agent-recovery.service 2>&1', $enableOutput, $enableStatus);
+            self::assertSame(0, $enableStatus, implode("\n", $enableOutput));
+            $link = $unitDir . '/multi-user.target.wants/mirvmon-agent-recovery.service';
+            self::assertTrue(is_link($link), 'systemctl --root enable did not create the boot wants symlink.');
+        } finally {
+            if (is_dir($root)) {
+                $iterator = new \RecursiveIteratorIterator(
+                    new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+                    \RecursiveIteratorIterator::CHILD_FIRST
+                );
+                foreach ($iterator as $entry) {
+                    if ($entry->isDir() && !$entry->isLink()) {
+                        rmdir($entry->getPathname());
+                    } else {
+                        unlink($entry->getPathname());
+                    }
+                }
+                rmdir($root);
+            }
+        }
     }
 }

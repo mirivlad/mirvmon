@@ -75,7 +75,7 @@ func Apply(
 	queuePath := queueForRequest(requestPath)
 	healthPath := health.New(queuePath).Path()
 	if err := platformApply(candidatePath, installedPath, parentPID, command.TargetVersion, healthPath); err != nil {
-		if errors.Is(err, ErrRecoveryPending) {
+		if errors.Is(err, ErrRecoveryPending) || errors.Is(err, ErrUpdateLocked) {
 			return command, err
 		}
 		return command, failApply(store, queuePath, command, "apply_failed", err)
