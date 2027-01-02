@@ -279,12 +279,17 @@ aggregates и вставка/чтение реальной метрики. По�
 - `publish-image` (после `publish-oci` и `database-image`) скачивает оба
   platform artifact, повторно проверяет совпадение metadata, собирает
   multi-arch OCI layout (`tools/oci_image.py combine`) из обоих проверенных
-  platform layouts, снова сканирует обе платформы exact combined layout, затем
-  `tools/publish_image.py` отправляет **этот же** OCI layout в GHCR только по
-  digest через `crane` (без пересборки), сверяет remote digest и descriptors
-  (`tools/oci_image.py verify-remote`), повторяет remote Trivy scan обеих
-  платформ и только после этого создаёт artifact с verified digest. При CVE
-  или ошибке скана публичный push/verified digest не появляются.
+  platform layouts, затем `tools/publish_image.py` для каждой платформы строит
+  точный single-platform sub-layout из blob-ов combined layout
+  (`tools/oci_image.py extract_platform_layout`, с проверкой совпадения
+  manifest/config/attestation metadata) и сканирует его: Trivy 0.77 игнорирует
+  `--platform` для каталога multi-platform OCI layout и иначе берёт первый
+  manifest. После этого publisher отправляет **этот же** combined OCI layout в
+  GHCR только по digest через `crane` (без пересборки), сверяет remote digest и
+  descriptors (`tools/oci_image.py verify-remote`), повторяет remote Trivy scan
+  обеих платформ по digest (для registry input `--platform` работает корректно)
+  и только после этого создаёт artifact с verified digest. При CVE или ошибке
+  скана публичный push/verified digest не появляются.
 - `publish-release` (jobs lifecycle сериализованы `concurrency:
   mirvmon-release-lifecycle`) работает только с confirmed public stable
   releases из GitHub Releases API и проверенным digest из release body marker:
@@ -304,8 +309,9 @@ aggregates и вставка/чтение реальной метрики. По�
 ## Проверки и совместимость
 
 - Python tests (`python3 -m unittest discover -s tests/Security -p 'test_*.py' -v`):
-  41 PASS — policy completeness/exception/KEV, OCI layout inspect/combine/remote
-  verify, publish gate fail-closed (scan/push/verify failure), 12 executable
+  43 PASS — policy completeness/exception/KEV, OCI layout
+  inspect/combine/extract-platform/remote verify, publish gate fail-closed
+  (scan/push/verify failure on first and second platform), 12 executable
   release lifecycle scenarios (success, higher failed tag, backport, prerelease,
   four-component hotfix, release API failure, partial tag failure resume,
   stable push failure resume, existing release digest mismatch, uncertain
