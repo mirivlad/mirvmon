@@ -10,6 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import release_lifecycle  # noqa: E402
+
 SCRIPT = ROOT / "tools/release_lifecycle.py"
 
 
@@ -169,25 +172,52 @@ class ReleaseLifecycleTests(unittest.TestCase):
             "from pathlib import Path\n"
             "path = Path(os.environ['FAKE_CRANE_STATE'])\n"
             "state = json.loads(path.read_text())\n"
+            "state.setdefault('events', []).append(sys.argv[1:])\n"
             "def save():\n"
             "    path.write_text(json.dumps(state))\n"
+            "def fail(message):\n"
+            "    save()\n"
+            "    print(message, file=sys.stderr)\n"
+            "    raise SystemExit(1)\n"
             "cmd = sys.argv[1]\n"
             "if cmd == 'digest':\n"
             "    ref = sys.argv[2]\n"
+            "    errors = state.setdefault('digest_errors', {})\n"
+            "    if ref in errors and errors[ref]:\n"
+            "        mode = errors[ref].pop(0)\n"
+            "        save()\n"
+            "        if mode == '503':\n"
+            "            fail('Error: GET https://registry.test/v2/manifests: unexpected status code 503 Service Unavailable')\n"
+            "        elif mode == '429':\n"
+            "            fail('Error: GET https://registry.test/v2/manifests: TOOMANYREQUESTS: too many requests')\n"
+            "        elif mode == 'auth':\n"
+            "            fail('Error: GET https://registry.test/v2/manifests: UNAUTHORIZED: authentication required')\n"
+            "        elif mode == 'timeout':\n"
+            "            fail('Error: Get \"https://registry.test/v2/manifests\": dial tcp: i/o timeout')\n"
+            "        elif mode == 'head404auth':\n"
+            "            fail('HEAD request failed: unexpected status code 404 Not Found\\nError: GET https://registry.test/v2/manifests: UNAUTHORIZED: authentication required')\n"
+            "        elif mode == '404':\n"
+            "            fail('Error: GET https://registry.test/v2/manifests: unexpected status code 404 Not Found')\n"
+            "        elif mode == 'bad':\n"
+            "            print('not-a-digest'); raise SystemExit(0)\n"
+            "        else:\n"
+            "            fail('Error: unexpected fake crane digest mode ' + mode)\n"
             "    if '@' in ref:\n"
             "        digest = ref.split('@', 1)[1]\n"
             "        if digest in state['digests']:\n"
             "            print(digest); raise SystemExit(0)\n"
-            "        raise SystemExit(1)\n"
+            "        fail('Error: GET https://registry.test/v2/manifests: MANIFEST_UNKNOWN: manifest unknown')\n"
             "    digest = state['tags'].get(ref)\n"
-            "    if digest is None: raise SystemExit(1)\n"
+            "    if digest is None:\n"
+            "        fail('Error: GET https://registry.test/v2/manifests: MANIFEST_UNKNOWN: manifest unknown')\n"
             "    print(digest)\n"
             "elif cmd == 'tag':\n"
             "    image, tag_name = sys.argv[2], sys.argv[3]\n"
             "    if state.get('fail_next_tag') == tag_name:\n"
             "        state['fail_next_tag'] = None; save(); raise SystemExit(1)\n"
             "    repo, digest = image.split('@', 1)\n"
-            "    if digest not in state['digests']: raise SystemExit(1)\n"
+            "    if digest not in state['digests']:\n"
+            "        fail('Error: tag digest missing')\n"
             "    state['tags'][repo + ':' + tag_name] = digest\n"
             "    save()\n"
             "else:\n"
@@ -498,6 +528,173 @@ class ReleaseLifecycleTests(unittest.TestCase):
         self.assertEqual(
             self.registry_state()["tags"], {f"{self.image}:latest": self.old_digest}
         )
+
+    def test_uncertain_immutable_tag_lookup_never_creates_marker_or_retags(self):
+        commit = self.new_commit("release v0.11.1")
+        self.tag("v0.11.1", commit)
+        old_immutable = "sha256:" + "1" * 64
+        new_immutable = "sha256:" + "2" * 64
+        self.digest = new_immutable
+        sha_tag = f"sha-{commit[:7]}"
+        modes = ("503", "429", "auth", "timeout", "head404auth", "bad")
+        for target in ("version", "sha"):
+            for mode in modes:
+                with self.subTest(target=target, mode=mode):
+                    self.github.releases = []
+                    self.github.add_existing_release("v0.10.2")
+                    self.github.requests = []
+                    tags = {f"{self.image}:latest": self.old_digest}
+                    if target == "version":
+                        tags[f"{self.image}:0.11.1"] = old_immutable
+                        tags[f"{self.image}:{sha_tag}"] = old_immutable
+                        errors = {f"{self.image}:0.11.1": [mode]}
+                    else:
+                        tags[f"{self.image}:{sha_tag}"] = old_immutable
+                        errors = {f"{self.image}:{sha_tag}": [mode]}
+                    self.crane_state.write_text(
+                        json.dumps(
+                            {
+                                "digests": [new_immutable, self.old_digest],
+                                "tags": tags,
+                                "fail_next_tag": None,
+                                "digest_errors": errors,
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    result = self.run_lifecycle(
+                        "v0.11.1", commit, digest=new_immutable
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    state = self.registry_state()
+                    self.assertEqual(state["tags"], tags)
+                    self.assertFalse(
+                        any(event and event[0] == "tag" for event in state["events"])
+                    )
+                    self.assertFalse(
+                        any(r["tag_name"] == "v0.11.1" for r in self.github.releases)
+                    )
+                    self.assertFalse(
+                        any(method == "POST" for method, _ in self.github.requests)
+                    )
+
+    def test_uncertain_verified_digest_lookup_aborts_before_release_marker(self):
+        commit = self.new_commit("release v0.11.2")
+        self.tag("v0.11.2", commit)
+        new_immutable = "sha256:" + "3" * 64
+        self.digest = new_immutable
+        self.crane_state.write_text(
+            json.dumps(
+                {
+                    "digests": [new_immutable, self.old_digest],
+                    "tags": {},
+                    "fail_next_tag": None,
+                    "digest_errors": {f"{self.image}@{new_immutable}": ["503"]},
+                }
+            ),
+            encoding="utf-8",
+        )
+        result = self.run_lifecycle("v0.11.2", commit, digest=new_immutable)
+        self.assertNotEqual(result.returncode, 0)
+        state = self.registry_state()
+        self.assertFalse(
+            any(event and event[0] == "tag" for event in state["events"])
+        )
+        self.assertFalse(
+            any(r["tag_name"] == "v0.11.2" for r in self.github.releases)
+        )
+        self.assertFalse(
+            any(method == "POST" for method, _ in self.github.requests)
+        )
+
+    def test_confirmed_404_absent_tags_allow_normal_promotion(self):
+        commit = self.new_commit("release v0.11.3")
+        self.tag("v0.11.3", commit)
+        self.init_registry()
+        sha_tag = f"sha-{commit[:7]}"
+        self.crane_state.write_text(
+            json.dumps(
+                {
+                    "digests": [self.digest, self.old_digest],
+                    "tags": {f"{self.image}:latest": self.old_digest},
+                    "fail_next_tag": None,
+                    "digest_errors": {
+                        f"{self.image}:0.11.3": ["404"],
+                        f"{self.image}:{sha_tag}": ["404"],
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        result = self.run_lifecycle("v0.11.3", commit)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        tags = self.registry_state()["tags"]
+        self.assertEqual(tags[f"{self.image}:0.11.3"], self.digest)
+        self.assertEqual(tags[f"{self.image}:{sha_tag}"], self.digest)
+        self.assertEqual(tags[f"{self.image}:latest"], self.digest)
+
+
+class RegistryDigestTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.out_file = self.root / "stdout"
+        self.err_file = self.root / "stderr"
+        self.rc_file = self.root / "rc"
+        self.script = self.root / "crane"
+        self.script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "from pathlib import Path\n"
+            f"base = Path({str(self.root)!r})\n"
+            "sys.stdout.write((base / 'stdout').read_text())\n"
+            "sys.stderr.write((base / 'stderr').read_text())\n"
+            "raise SystemExit(int((base / 'rc').read_text()))\n",
+            encoding="utf-8",
+        )
+        self.script.chmod(0o755)
+        self.registry = release_lifecycle.Registry(str(self.script), "registry.test/image")
+
+    def call(self, rc, stdout="", stderr=""):
+        self.out_file.write_text(stdout, encoding="utf-8")
+        self.err_file.write_text(stderr, encoding="utf-8")
+        self.rc_file.write_text(str(rc), encoding="utf-8")
+        return self.registry.digest("registry.test/image:tag")
+
+    def test_success_and_invalid_success_response(self):
+        digest = "sha256:" + "a" * 64
+        self.assertEqual(self.call(0, stdout=digest + "\n"), digest)
+        for bad in ("", "not-a-digest", digest + "\nextra"):
+            with self.subTest(stdout=bad):
+                with self.assertRaises(release_lifecycle.LifecycleError):
+                    self.call(0, stdout=bad)
+
+    def test_only_confirmed_manifest_unknown_or_404_is_absent(self):
+        for stderr in (
+            "Error: GET https://registry.test/v2/image/manifests/tag: MANIFEST_UNKNOWN: manifest unknown",
+            "Error: GET https://registry.test/v2/image/manifests/tag: MANIFEST_UNKNOWN",
+            "Error: GET https://registry.test/v2/image/manifests/tag: unexpected status code 404 Not Found",
+            "Error: GET https://registry.test/v2/image/manifests/tag: 404 page not found",
+        ):
+            with self.subTest(stderr=stderr):
+                self.assertIsNone(self.call(1, stderr=stderr))
+
+    def test_all_other_lookup_failures_raise(self):
+        failures = {
+            "503": "Error: GET https://registry.test/v2/image/manifests/tag: unexpected status code 503 Service Unavailable",
+            "429": "Error: GET https://registry.test/v2/image/manifests/tag: TOOMANYREQUESTS: too many requests",
+            "auth": "Error: GET https://registry.test/v2/image/manifests/tag: UNAUTHORIZED: authentication required",
+            "403": "Error: GET https://registry.test/v2/image/manifests/tag: DENIED: denied",
+            "timeout": 'Error: Get "https://registry.test/v2/image/manifests/tag": dial tcp: i/o timeout',
+            "head404-auth": "HEAD request failed: unexpected status code 404 Not Found\n"
+            "Error: GET https://registry.test/v2/image/manifests/tag: UNAUTHORIZED: authentication required",
+            "unknown": "Error: something unexpected happened",
+        }
+        for name, stderr in failures.items():
+            with self.subTest(name=name):
+                with self.assertRaises(release_lifecycle.LifecycleError):
+                    self.call(1, stderr=stderr)
 
 
 if __name__ == "__main__":

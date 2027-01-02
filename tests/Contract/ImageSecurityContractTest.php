@@ -121,6 +121,9 @@ final class ImageSecurityContractTest extends TestCase
         self::assertStringContainsString('mirvmon-image-digest', $script);
         self::assertStringContainsString('force-with-lease', $script);
         self::assertStringContainsString('update_stable_branch', $script);
+        self::assertStringContainsString('confirmed_manifest_absent', $script);
+        self::assertStringContainsString('MANIFEST_UNKNOWN', $script);
+        self::assertStringContainsString('timeout=60', $script);
         self::assertStringNotContainsString('git tag --list', $script);
     }
 

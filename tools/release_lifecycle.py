@@ -165,24 +165,70 @@ class GitHubClient:
         return result
 
 
+CONFIRMED_ABSENT_PATTERNS = (
+    re.compile(r"\bMANIFEST_UNKNOWN\b", re.IGNORECASE),
+    re.compile(r"unexpected status code 404\b", re.IGNORECASE),
+    re.compile(r"\b404 Not Found\b", re.IGNORECASE),
+    re.compile(r"\b404\b.*\bnot found\b", re.IGNORECASE),
+)
+TRANSIENT_ERROR_RE = re.compile(
+    r"\b(401|403|429|500|502|503|504)\b|UNAUTHORIZED|DENIED|TOOMANYREQUESTS|"
+    r"authentication required|timeout|timed out|connection refused|"
+    r"no such host|TLS handshake|i/o timeout",
+    re.IGNORECASE,
+)
+
+
+def confirmed_manifest_absent(stderr: str, stdout: str) -> bool:
+    lines = [
+        line.strip()
+        for line in (stderr + "\n" + stdout).splitlines()
+        if line.strip()
+    ]
+    if not lines:
+        return False
+    error_lines = [line for line in lines if line.startswith("Error:")]
+    final_line = error_lines[-1] if error_lines else lines[-1]
+    if TRANSIENT_ERROR_RE.search(final_line):
+        return False
+    return any(pattern.search(final_line) for pattern in CONFIRMED_ABSENT_PATTERNS)
+
+
 class Registry:
     def __init__(self, crane_bin: str, image: str) -> None:
         self.crane_bin = crane_bin
         self.image = image
 
     def _run(self, args: list[str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [self.crane_bin, *args], check=False, capture_output=True, text=True
-        )
+        try:
+            return subprocess.run(
+                [self.crane_bin, *args],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise LifecycleError(f"crane {' '.join(args)} timed out") from exc
+        except OSError as exc:
+            raise LifecycleError(f"crane {' '.join(args)} failed to start: {exc}") from exc
 
     def digest(self, reference: str) -> str | None:
         result = self._run(["digest", reference])
-        if result.returncode != 0:
+        if result.returncode == 0:
+            digest = result.stdout.strip()
+            if not DIGEST_RE.fullmatch(digest):
+                raise LifecycleError(
+                    f"crane digest returned invalid digest {digest!r} for {reference}"
+                )
+            return digest
+        if confirmed_manifest_absent(result.stderr or "", result.stdout or ""):
             return None
-        digest = result.stdout.strip()
-        if not DIGEST_RE.fullmatch(digest):
-            raise LifecycleError(f"crane digest returned invalid digest {digest!r}")
-        return digest
+        detail = (result.stderr or result.stdout or "").strip().replace("\n", " | ")
+        raise LifecycleError(
+            f"crane digest lookup failed for {reference} "
+            f"(exit {result.returncode}): {detail[:500]}"
+        )
 
     def ensure_digest_exists(self, digest: str) -> None:
         if self.digest(f"{self.image}@{digest}") != digest:

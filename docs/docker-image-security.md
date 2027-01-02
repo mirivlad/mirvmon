@@ -304,13 +304,20 @@ aggregates и вставка/чтение реальной метрики. По�
 ## Проверки и совместимость
 
 - Python tests (`python3 -m unittest discover -s tests/Security -p 'test_*.py' -v`):
-  35 PASS — policy completeness/exception/KEV, OCI layout inspect/combine/remote
-  verify, publish gate fail-closed (scan/push/verify failure) и 9 executable
+  41 PASS — policy completeness/exception/KEV, OCI layout inspect/combine/remote
+  verify, publish gate fail-closed (scan/push/verify failure), 12 executable
   release lifecycle scenarios (success, higher failed tag, backport, prerelease,
   four-component hotfix, release API failure, partial tag failure resume,
-  stable push failure resume, existing release digest mismatch). Independent
-  review fixture `/tmp/mm372-review.r41WKu` injected `Metadata={}, Results=[]`
-  is rejected.
+  stable push failure resume, existing release digest mismatch, uncertain
+  immutable lookup, uncertain verified digest lookup, confirmed 404 promotion)
+  и 3 direct production `Registry.digest` tests. Lookup считает тег
+  отсутствующим только при подтверждённом registry `MANIFEST_UNKNOWN`/HTTP 404;
+  auth/401/403/429/5xx/timeout/invalid response завершают lifecycle ошибкой до
+  создания release marker и любых mutation (immutable version/sha tags
+  сохраняются); `crane` lookup ограничен timeout 60s. Independent review
+  fixture `/tmp/mm372-review.r41WKu` injected `Metadata={}, Results=[]` is
+  rejected; реальный crane на существующем публичном GHCR подтверждает
+  распознавание отсутствующего тега.
 - Trivy raw + policy + accepted scan: app amd64/arm64 (1307/1300 находок;
   fixable 89, 33 path-scoped legacy; 0 unreviewed, 0 KEV); database pinned digest
   amd64/arm64 (177; 68 path-scoped C/H exceptions, 0 unreviewed, 0 KEV; accepted
