@@ -181,16 +181,27 @@ Pinned digest `timescale/timescaledb:2.28.5-pg17@sha256:0851c38001aa5468ff0534a4
 истечением 2027-03-31; любой новый C/H/KEV или просроченное исключение валит
 job. Raw-отчёт и таблица всех 51 C/H CVE ниже.
 
-Изолированный upgrade существующего volume проверен скриптом
-`tests/Acceptance/run-db-upgrade.sh` (CI job `container`): PostgreSQL 17.10 /
-TimescaleDB 2.28.3 с существующим volume → миграции приложения и тестовые
-данные → остановка → PostgreSQL 17.12 / TimescaleDB 2.28.5 на том же volume →
-`ALTER EXTENSION timescaledb UPDATE` (2.28.3 → 2.28.5) → повторный `bin/migrate`
-(схема current) → проверка сохранности данных, hypertables, continuous
-aggregates и вставка/чтение реальной метрики. Порядок для оператора: backup,
-остановка, замена DB image, запуск нового контейнера, выполнение
-`ALTER EXTENSION timescaledb UPDATE`, затем запуск app (миграции checksum
-идемпотентны). Production не изменялся.
+Автоматическое обновление расширения ограничено поддерживаемой матрицей
+PostgreSQL 17 + TimescaleDB 2.28.x (pinned `2.28.5-pg17`); другие major-версии
+PostgreSQL и линии TimescaleDB (например 2.32.x или 3.0.0) отклоняются до SQL и
+миграций с actionable диагностикой. Проверено реальным изолированным Compose
+сценарием `tests/Acceptance/run-compose-upgrade.sh` (CI job `container`):
+старый образ приложения v0.11.0 и pinned PostgreSQL 17.10 / TimescaleDB 2.28.3
+на непустом persistent volume с реальными hypertables, данными, continuous
+aggregates, настройками, `APP_KEY` и авторизацией → обычный redeploy новым
+Compose (`docker compose up -d --wait`, эквивалент Arcane) без ручного
+`ALTER EXTENSION` и без изменения тома → PostgreSQL 17.12 / TimescaleDB 2.28.5.
+Скрипт проверяет автоматическое обновление extension в отдельной свежей сессии
+БД до миграций, `extversion=2.28.5`, миграции 042–044, сохранность исторических
+данных, continuous aggregates, настроек, шифрованных секретов и авторизации,
+вставку новых метрик, `/readyz`, повторный redeploy, fresh install,
+конкурентный старт, fail-closed при timeout/прерывании, отсутствии прав на
+`ALTER EXTENSION` и неподдерживаемом пути обновления без запуска приложения и
+потери данных. Низкоуровневая проверка `tests/Acceptance/run-db-upgrade.sh`
+сохранена. Для внешней БД роль приложения должна владеть расширением или быть
+superuser, иначе оператор выполняет `ALTER EXTENSION timescaledb UPDATE` от
+владельца; при ошибке — backup и восстановление backup в совместимый стек, без
+обещаний небезопасного in-place downgrade. Production не изменялся.
 
 ### TimescaleDB remaining fixable CRITICAL/HIGH (amd64 = arm64)
 
@@ -340,7 +351,10 @@ aggregates и вставка/чтение реальной метрики. По�
   app image и TimescaleDB 2.28.5 с проверками `/livez`, `/readyz`; миграции и
   healthcheck; `tests/Acceptance/run-db-upgrade.sh` PASS (PG 17.10/TS 2.28.3 с
   существующим volume → PG 17.12/TS 2.28.5, extension update, app migrate,
-  данные/hypertables/continuous aggregates/реальная метрика сохранены).
+  данные/hypertables/continuous aggregates/реальная метрика сохранены);
+  `tests/Acceptance/run-compose-upgrade.sh` PASS (реальный Compose v0.11.0 →
+  кандидат, автоматический extension update, повторный redeploy, fresh
+  install, конкурентный старт, timeout/прерывание, отказ без прав/ update path).
 - `tests/Acceptance/run-backup-dr.sh` PASS; OCI combined layout локально проверен
   с `crane push` в локальный registry, `verify-remote` и remote Trivy scan
   обеих платформ; production не изменялся.

@@ -94,6 +94,8 @@ try {
     sleep 2
 done
 
+php /app/bin/upgrade-timescaledb
+
 php /app/bin/migrate
 
 # The cache volume survives image upgrades. Compiled Twig templates must not.

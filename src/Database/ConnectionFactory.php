@@ -21,7 +21,7 @@ final class ConnectionFactory
     /**
      * @param array<string, string> $environment
      */
-    public static function dsn(array $environment): string
+    public static function dsn(array $environment, ?string $connectionOptions = null): string
     {
         $host = self::required($environment, 'DB_HOST');
         $database = self::required($environment, 'DB_NAME');
@@ -44,24 +44,32 @@ final class ConnectionFactory
             }
         }
 
-        return sprintf(
+        $dsn = sprintf(
             'pgsql:host=%s;port=%s;dbname=%s;sslmode=%s',
             $host,
             $port,
             $database,
             $sslMode
         );
+        if ($connectionOptions !== null && $connectionOptions !== '') {
+            if (str_contains($connectionOptions, "'")) {
+                throw new InvalidArgumentException('DB connection options contain invalid characters.');
+            }
+            $dsn .= ";options='" . $connectionOptions . "'";
+        }
+
+        return $dsn;
     }
 
     /**
      * @param array<string, string> $environment
      */
-    public static function connect(array $environment): PDO
+    public static function connect(array $environment, ?string $connectionOptions = null): PDO
     {
         $username = self::required($environment, 'DB_USERNAME');
         $password = self::required($environment, 'DB_PASSWORD');
 
-        return new PDO(self::dsn($environment), $username, $password, [
+        return new PDO(self::dsn($environment, $connectionOptions), $username, $password, [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
@@ -69,7 +77,7 @@ final class ConnectionFactory
         ]);
     }
 
-    public static function fromEnvironment(): PDO
+    public static function fromEnvironment(?string $connectionOptions = null): PDO
     {
         $environment = [];
 
@@ -87,7 +95,7 @@ final class ConnectionFactory
             }
         }
 
-        return self::connect($environment);
+        return self::connect($environment, $connectionOptions);
     }
 
     /**

@@ -25,6 +25,24 @@ final class ConnectionFactoryTest extends TestCase
         );
     }
 
+    public function testBuildsPostgresDsnWithLibpqStartupOptions(): void
+    {
+        $dsn = ConnectionFactory::dsn(
+            [
+                'DB_HOST' => 'timescaledb',
+                'DB_PORT' => '5432',
+                'DB_NAME' => 'mirvmon',
+                'DB_SSLMODE' => 'disable',
+            ],
+            '-c lock_timeout=1234 -c statement_timeout=5678'
+        );
+
+        self::assertSame(
+            "pgsql:host=timescaledb;port=5432;dbname=mirvmon;sslmode=disable;options='-c lock_timeout=1234 -c statement_timeout=5678'",
+            $dsn
+        );
+    }
+
     public function testRejectsMissingCredentialsWithoutFallbacks(): void
     {
         $this->expectException(InvalidArgumentException::class);

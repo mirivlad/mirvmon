@@ -7,6 +7,7 @@ Git history. Until a release tag is created, current work stays under
 ## Unreleased
 
 - Keep the verified created GitHub Release as the authoritative object when the GitHub Releases list endpoint briefly omits it immediately after creation, so lifecycle promotion completes without a transient failure or retry.
+- Automatically update an installed TimescaleDB extension to the pinned database image version during app startup in a separate fresh database session before migrations, workers and HTTP; restrict automatic updates to the supported PostgreSQL 17 + TimescaleDB 2.28.x matrix (rejecting cross-line targets/installed versions and unsupported PostgreSQL majors before SQL/migrations), handle fresh/already-current databases idempotently, fail closed with actionable diagnostics for newer versions, missing update paths, insufficient `ALTER EXTENSION` privileges and SQL/lock timeouts while distinguishing unknown connection outcomes from confirmed rollbacks and observing actual state after failure for retry, serialize concurrent migration ledger creation under the existing advisory lock, add real isolated Compose v0.11.0/TimescaleDB 2.28.3 -> 2.28.5 acceptance coverage (redeploy, repeat, fresh, concurrent, interruption, retry and negative cases), and document the automatic Compose flow plus external database matrix/backup/rollback limits.
 
 ## 0.11.3
 

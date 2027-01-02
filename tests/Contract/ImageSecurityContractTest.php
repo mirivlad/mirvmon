@@ -25,6 +25,7 @@ final class ImageSecurityContractTest extends TestCase
             '.github/workflows/ci.yml',
             'tests/Acceptance/run-backup-dr.sh',
             'tests/Acceptance/run-db-upgrade.sh',
+            'tests/Acceptance/run-compose-upgrade.sh',
         ] as $file) {
             self::assertStringContainsString(
                 $fragment,
@@ -34,6 +35,10 @@ final class ImageSecurityContractTest extends TestCase
         }
         self::assertFileExists($this->root . '/.trivyignore-db.yaml');
         self::assertFileExists($this->root . '/tests/Acceptance/run-db-upgrade.sh');
+        self::assertFileExists($this->root . '/tests/Acceptance/run-compose-upgrade.sh');
+        self::assertFileExists(
+            $this->root . '/tests/Acceptance/fixtures/v0.11.0-compose.yml'
+        );
     }
 
     public function testCiScansBothAppArchitecturesAndPinnedDatabaseWithCompleteness(): void
@@ -57,6 +62,10 @@ final class ImageSecurityContractTest extends TestCase
         );
         self::assertStringContainsString(
             'tests/Acceptance/run-db-upgrade.sh',
+            $ci
+        );
+        self::assertStringContainsString(
+            'tests/Acceptance/run-compose-upgrade.sh',
             $ci
         );
         self::assertStringContainsString(
