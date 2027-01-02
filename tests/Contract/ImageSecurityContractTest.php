@@ -24,6 +24,7 @@ final class ImageSecurityContractTest extends TestCase
             'docker/docker-compose.build.yml',
             '.github/workflows/ci.yml',
             'tests/Acceptance/run-backup-dr.sh',
+            'tests/Acceptance/run-db-upgrade.sh',
         ] as $file) {
             self::assertStringContainsString(
                 $fragment,
@@ -31,83 +32,103 @@ final class ImageSecurityContractTest extends TestCase
                 $file
             );
         }
+        self::assertFileExists($this->root . '/.trivyignore-db.yaml');
+        self::assertFileExists($this->root . '/tests/Acceptance/run-db-upgrade.sh');
     }
 
-    public function testCiPullsBuildsAndScansBothFinalArchitectures(): void
+    public function testCiScansBothAppArchitecturesAndPinnedDatabaseWithCompleteness(): void
     {
         $ci = (string) file_get_contents($this->root . '/.github/workflows/ci.yml');
 
         self::assertGreaterThanOrEqual(3, substr_count($ci, 'pull: true'));
+        self::assertStringContainsString('bash tools/install_ci_tools.sh', $ci);
         self::assertStringContainsString(
             "python3 -m unittest discover -s tests/Security -p 'test_*.py' -v",
             $ci
         );
+        self::assertStringContainsString('EXPECTED_ARTIFACT=mirvmon:test', $ci);
+        self::assertStringContainsString('EXPECTED_IMAGE_ID=', $ci);
+        self::assertStringContainsString('EXPECTED_IMAGE_IDS_FILE', $ci);
+        self::assertStringContainsString('database-image:', $ci);
+        self::assertStringContainsString('IMAGE_PROFILE: database', $ci);
         self::assertStringContainsString(
-            'bash tools/check_image_security.sh mirvmon:test linux/amd64',
+            'EXCEPTIONS_FILE: .trivyignore-db.yaml',
             $ci
         );
         self::assertStringContainsString(
-            'bash tools/check_image_security.sh mirvmon:test-arm64 linux/arm64',
+            'tests/Acceptance/run-db-upgrade.sh',
             $ci
         );
-        self::assertStringContainsString('TRIVY_IMAGE_SRC: remote', $ci);
-        self::assertStringContainsString('trivy_arch="ARM64"', $ci);
-        self::assertStringContainsString('Linux-${trivy_arch}.tar.gz', $ci);
         self::assertStringContainsString(
-            'bash tools/check_image_security.sh "ghcr.io/${{ github.repository }}@${IMAGE_DIGEST}" "${{ matrix.platform }}"',
-            $ci
+            'trivy_arch="ARM64"',
+            (string) file_get_contents($this->root . '/tools/install_ci_tools.sh')
         );
     }
 
-    public function testPublishedDigestIsScannedBeforeTagPromotion(): void
+    public function testPublicationBuildsAndScansOciLayoutBeforeAnyPublicPush(): void
     {
         $ci = (string) file_get_contents($this->root . '/.github/workflows/ci.yml');
-        $platform = $this->jobBlock($ci, 'publish-platform');
-        $manifest = $this->jobBlock($ci, 'publish-manifest');
+        $oci = $this->jobBlock($ci, 'publish-oci');
+        $image = $this->jobBlock($ci, 'publish-image');
+        $release = $this->jobBlock($ci, 'publish-release');
 
-        $build = strpos($platform, 'id: build');
-        $scan = strpos($platform, 'Scan published digest before tag promotion');
-        $export = strpos($platform, 'Export image digest');
-        $upload = strpos($platform, 'Upload image digest');
+        self::assertStringNotContainsString('publish-platform:', $ci);
+        self::assertStringNotContainsString('publish-manifest:', $ci);
+        self::assertStringNotContainsString('docker/metadata-action', $ci);
+        self::assertStringNotContainsString('push-by-digest=true', $ci);
+
+        $build = strpos($oci, 'Build candidate OCI archive without public push');
+        $scan = strpos($oci, 'Scan candidate OCI layout before upload or publication');
+        $upload = strpos($oci, 'Upload verified candidate OCI layout');
         self::assertNotFalse($build);
         self::assertNotFalse($scan);
-        self::assertNotFalse($export);
         self::assertNotFalse($upload);
-        self::assertTrue($build < $scan && $scan < $export && $export < $upload);
-        self::assertStringContainsString(
-            'outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true',
-            $platform
-        );
+        self::assertTrue($build < $scan && $scan < $upload);
+        self::assertStringContainsString('outputs: type=oci,dest=', $oci);
+        self::assertStringContainsString('provenance: mode=max', $oci);
+        self::assertStringContainsString('sbom: true', $oci);
+        self::assertStringContainsString('tools/oci_image.py inspect', $oci);
+        self::assertStringContainsString('TRIVY_INPUT:', $oci);
+        self::assertStringNotContainsString('docker/build-push-action', $image);
+        self::assertStringContainsString('needs: [publish-oci, database-image]', $image);
+        self::assertStringContainsString('tools/oci_image.py combine', $image);
+        self::assertStringContainsString('tools/publish_image.py', $image);
+        self::assertStringContainsString('verified-image', $image);
+        self::assertStringContainsString('needs: publish-image', $release);
+        self::assertStringContainsString('tools/release_lifecycle.py', $release);
+        self::assertStringContainsString('concurrency:', $release);
+        self::assertStringContainsString('packages: write', $release);
+        self::assertStringContainsString('contents: write', $release);
 
-        self::assertStringContainsString('needs: publish-platform', $manifest);
-        self::assertStringContainsString('concurrency:', $manifest);
-        self::assertStringContainsString('Decide whether latest may be promoted', $manifest);
-        self::assertStringContainsString('ALLOW_LATEST', $manifest);
-        self::assertStringContainsString('docker buildx imagetools create', $manifest);
-        self::assertStringNotContainsString('docker/build-push-action', $manifest);
-        self::assertStringContainsString('needs: publish-manifest', $ci);
+        $publisher = (string) file_get_contents($this->root . '/tools/publish_image.py');
+        $localScan = strpos($publisher, 'remote=False');
+        $push = strpos($publisher, '"push", str(layout), remote_ref');
+        $remoteVerify = strpos($publisher, 'verify_remote_layout(');
+        $remoteScan = strpos($publisher, 'remote=True');
+        self::assertNotFalse($localScan);
+        self::assertNotFalse($push);
+        self::assertNotFalse($remoteVerify);
+        self::assertNotFalse($remoteScan);
+        self::assertTrue($localScan < $push && $push < $remoteVerify && $remoteVerify < $remoteScan);
     }
 
-    public function testLatestPromotionOnlyUsesHighestStableVerifiedRelease(): void
+    public function testReleaseLifecycleUsesConfirmedPublishedReleasesAndResumeSafePromotion(): void
     {
-        $ci = (string) file_get_contents($this->root . '/.github/workflows/ci.yml');
-        $manifest = $this->jobBlock($ci, 'publish-manifest');
+        $script = (string) file_get_contents($this->root . '/tools/release_lifecycle.py');
 
-        self::assertStringContainsString("git tag --list 'v*'", $manifest);
-        self::assertStringContainsString('sort -V', $manifest);
-        self::assertStringContainsString('allow=true', $manifest);
-        self::assertStringContainsString('allow=false', $manifest);
-        self::assertStringContainsString('Skipping latest promotion', $manifest);
-        self::assertStringContainsString(
-            'type=raw,value=latest,enable=${{ !contains(github.ref_name, \'-\') }}',
-            $manifest
-        );
+        self::assertStringContainsString('_stable_releases', $script);
+        self::assertStringContainsString('/releases', $script);
+        self::assertStringContainsString('mirvmon-image-digest', $script);
+        self::assertStringContainsString('force-with-lease', $script);
+        self::assertStringContainsString('update_stable_branch', $script);
+        self::assertStringNotContainsString('git tag --list', $script);
     }
 
-    public function testSecurityReportAndImagesAreNotBakedIntoRuntime(): void
+    public function testSecurityReportAndScanArtifactsAreNotBakedIntoRuntime(): void
     {
         $dockerignore = (string) file_get_contents($this->root . '/.dockerignore');
         self::assertStringContainsString('.trivyignore.yaml', $dockerignore);
+        self::assertStringContainsString('.trivyignore-db.yaml', $dockerignore);
         self::assertStringContainsString('tools', $dockerignore);
 
         $report = (string) file_get_contents(
@@ -121,8 +142,16 @@ final class ImageSecurityContractTest extends TestCase
             'Composer 2.10.3',
             'TimescaleDB 2.28.5',
             '2027-06-30',
+            '2027-03-31',
             'sha256:844173728f930a0d5ce86a2b75255b32966b57842f2a302c63fa2c13db687ffb',
             'sha256:0851c38001aa5468ff0534a4eeac72e28a91c68f183bc70a01459a4bc1e8f135',
+            'publish-oci',
+            'publish-image',
+            'publish-release',
+            '.trivyignore-db.yaml',
+            'CVE-2025-68121',
+            'ALTER EXTENSION timescaledb UPDATE',
+            'tests/Acceptance/run-db-upgrade.sh',
         ] as $needle) {
             self::assertStringContainsString($needle, $report);
         }
@@ -135,7 +164,13 @@ final class ImageSecurityContractTest extends TestCase
     {
         $start = strpos($workflow, "\n  {$job}:\n");
         self::assertNotFalse($start, "Job {$job} not found");
-        $next = preg_match('/\n  [a-z][a-z0-9-]*:\n/', $workflow, $match, PREG_OFFSET_CAPTURE, $start + 1);
+        $next = preg_match(
+            '/\n  [a-z][a-z0-9-]*:\n/',
+            $workflow,
+            $match,
+            PREG_OFFSET_CAPTURE,
+            $start + 1
+        );
         if ($next === 1) {
             return substr($workflow, $start, $match[0][1] - $start);
         }

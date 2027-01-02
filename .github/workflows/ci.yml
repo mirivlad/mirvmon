@@ -132,7 +132,7 @@ jobs:
   container:
     name: Container and Compose / amd64
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       MIRVMON_IMAGE: mirvmon:test
       APP_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
@@ -173,28 +173,26 @@ jobs:
 
       - name: Install Trivy
         env:
-          TRIVY_VERSION: 0.77.0
-        run: |
-          set -euo pipefail
-          case "$(uname -m)" in
-            x86_64|amd64) trivy_arch="64bit" ;;
-            aarch64|arm64) trivy_arch="ARM64" ;;
-            *) echo "Unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
-          esac
-          archive="trivy_${TRIVY_VERSION}_Linux-${trivy_arch}.tar.gz"
-          base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
-          mkdir -p /tmp/trivy-scan
-          cd /tmp/trivy-scan
-          curl -fsSLO "${base_url}/${archive}"
-          curl -fsSLO "${base_url}/trivy_${TRIVY_VERSION}_checksums.txt"
-          grep " ${archive}$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -
-          sudo tar -xzf "${archive}" -C /usr/local/bin trivy
+          INSTALL_TRIVY: "1"
+          INSTALL_CRANE: "0"
+        run: bash tools/install_ci_tools.sh
 
       - name: Scan final image
-        run: bash tools/check_image_security.sh mirvmon:test linux/amd64
+        run: |
+          set -euo pipefail
+          EXPECTED_ARTIFACT=mirvmon:test \
+          EXPECTED_IMAGE_ID="$(docker image inspect --format '{{.Id}}' mirvmon:test)" \
+          IMAGE_PROFILE=app \
+          EXCEPTIONS_FILE=.trivyignore.yaml \
+          bash tools/check_image_security.sh mirvmon:test linux/amd64
 
       - name: Full backup and disaster recovery acceptance
         run: tests/Acceptance/run-backup-dr.sh
+
+      - name: Isolated database 2.28.3 to 2.28.5 upgrade acceptance
+        env:
+          MIRVMON_IMAGE: mirvmon:test
+        run: tests/Acceptance/run-db-upgrade.sh
 
   container-arm64:
     name: Container / arm64
@@ -223,25 +221,51 @@ jobs:
 
       - name: Install Trivy
         env:
-          TRIVY_VERSION: 0.77.0
-        run: |
-          set -euo pipefail
-          case "$(uname -m)" in
-            x86_64|amd64) trivy_arch="64bit" ;;
-            aarch64|arm64) trivy_arch="ARM64" ;;
-            *) echo "Unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
-          esac
-          archive="trivy_${TRIVY_VERSION}_Linux-${trivy_arch}.tar.gz"
-          base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
-          mkdir -p /tmp/trivy-scan
-          cd /tmp/trivy-scan
-          curl -fsSLO "${base_url}/${archive}"
-          curl -fsSLO "${base_url}/trivy_${TRIVY_VERSION}_checksums.txt"
-          grep " ${archive}$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -
-          sudo tar -xzf "${archive}" -C /usr/local/bin trivy
+          INSTALL_TRIVY: "1"
+          INSTALL_CRANE: "0"
+        run: bash tools/install_ci_tools.sh
 
       - name: Scan final arm64 image
-        run: bash tools/check_image_security.sh mirvmon:test-arm64 linux/arm64
+        run: |
+          set -euo pipefail
+          EXPECTED_ARTIFACT=mirvmon:test-arm64 \
+          EXPECTED_IMAGE_ID="$(docker image inspect --format '{{.Id}}' mirvmon:test-arm64)" \
+          IMAGE_PROFILE=app \
+          EXCEPTIONS_FILE=.trivyignore.yaml \
+          bash tools/check_image_security.sh mirvmon:test-arm64 linux/arm64
+
+  database-image:
+    name: TimescaleDB image scan / amd64+arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DATABASE_IMAGE: timescale/timescaledb:2.28.5-pg17@sha256:0851c38001aa5468ff0534a4eeac72e28a91c68f183bc70a01459a4bc1e8f135
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Trivy
+        env:
+          INSTALL_TRIVY: "1"
+          INSTALL_CRANE: "0"
+        run: bash tools/install_ci_tools.sh
+
+      - name: Scan pinned database image on both architectures
+        env:
+          IMAGE_PROFILE: database
+          EXCEPTIONS_FILE: .trivyignore-db.yaml
+          TRIVY_IMAGE_SRC: remote
+          EXPECTED_ARTIFACT: timescale/timescaledb:2.28.5-pg17@sha256:0851c38001aa5468ff0534a4eeac72e28a91c68f183bc70a01459a4bc1e8f135
+          RAW_REPORT_DIR: ${{ runner.temp }}/db-reports
+        run: bash tools/check_image_security.sh "$DATABASE_IMAGE" "linux/amd64 linux/arm64"
+
+      - name: Upload database raw scan reports
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: timescale-db-trivy-reports
+          path: ${{ runner.temp }}/db-reports/
+          if-no-files-found: error
+          retention-days: 30
 
   release-notes:
     name: Release notes
@@ -263,12 +287,12 @@ jobs:
             exit 1
           fi
 
-  publish-platform:
-    name: Publish ${{ matrix.platform }}
+  publish-oci:
+    name: Build verified OCI / ${{ matrix.arch }}
     needs: [php, frontend, agent, container, container-arm64, release-notes]
     if: github.ref_type == 'tag'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -288,31 +312,7 @@ jobs:
       - name: Configure Buildx
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
 
-      - name: Log in to GHCR
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Generate image metadata
-        id: metadata
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=match,pattern=^v([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)$,group=1
-            type=match,pattern=^v([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$,group=1
-            type=match,pattern=^v([0-9]+\.[0-9]+)\.[0-9]+\.[0-9]+$,group=1
-            type=match,pattern=^v([0-9]+)\.[0-9]+\.[0-9]+\.[0-9]+$,group=1
-            type=sha,prefix=sha-
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
-
-      - name: Build and publish platform image by digest
-        id: build
+      - name: Build candidate OCI archive without public push
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
@@ -321,80 +321,98 @@ jobs:
           pull: true
           build-args: |
             APP_VERSION=${{ github.ref_name }}
-          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
-          labels: ${{ steps.metadata.outputs.labels }}
+          outputs: type=oci,dest=${{ runner.temp }}/oci-${{ matrix.arch }}.tar
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.cache_scope }}
           cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
           provenance: mode=max
           sbom: true
 
+      - name: Extract and validate candidate OCI layout
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/layout-${{ matrix.arch }}" "$RUNNER_TEMP/artifacts"
+          tar -xf "$RUNNER_TEMP/oci-${{ matrix.arch }}.tar" -C "$RUNNER_TEMP/layout-${{ matrix.arch }}"
+          mv "$RUNNER_TEMP/oci-${{ matrix.arch }}.tar" "$RUNNER_TEMP/artifacts/${{ matrix.arch }}.tar"
+          python3 tools/oci_image.py inspect \
+            --layout "$RUNNER_TEMP/layout-${{ matrix.arch }}" \
+            --platforms "${{ matrix.platform }}" \
+            --output-json "$RUNNER_TEMP/artifacts/${{ matrix.arch }}.json"
+
       - name: Install Trivy
         env:
-          TRIVY_VERSION: 0.77.0
-        run: |
-          set -euo pipefail
-          case "$(uname -m)" in
-            x86_64|amd64) trivy_arch="64bit" ;;
-            aarch64|arm64) trivy_arch="ARM64" ;;
-            *) echo "Unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
-          esac
-          archive="trivy_${TRIVY_VERSION}_Linux-${trivy_arch}.tar.gz"
-          base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
-          mkdir -p /tmp/trivy-scan
-          cd /tmp/trivy-scan
-          curl -fsSLO "${base_url}/${archive}"
-          curl -fsSLO "${base_url}/trivy_${TRIVY_VERSION}_checksums.txt"
-          grep " ${archive}$" "trivy_${TRIVY_VERSION}_checksums.txt" | sha256sum -c -
-          sudo tar -xzf "${archive}" -C /usr/local/bin trivy
+          INSTALL_TRIVY: "1"
+          INSTALL_CRANE: "0"
+        run: bash tools/install_ci_tools.sh
 
-      - name: Scan published digest before tag promotion
+      - name: Scan candidate OCI layout before upload or publication
         env:
-          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
-          TRIVY_IMAGE_SRC: remote
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$IMAGE_DIGEST"
-          echo "Scanning ghcr.io/${{ github.repository }}@${IMAGE_DIGEST}"
-          bash tools/check_image_security.sh "ghcr.io/${{ github.repository }}@${IMAGE_DIGEST}" "${{ matrix.platform }}"
+          TRIVY_INPUT: ${{ runner.temp }}/layout-${{ matrix.arch }}
+          EXPECTED_ARTIFACT: ${{ runner.temp }}/layout-${{ matrix.arch }}
+          EXPECTED_IMAGE_IDS_FILE: ${{ runner.temp }}/artifacts/${{ matrix.arch }}.json
+          IMAGE_PROFILE: app
+          EXCEPTIONS_FILE: .trivyignore.yaml
+        run: bash tools/check_image_security.sh "$TRIVY_INPUT" "${{ matrix.platform }}"
 
-      - name: Export image digest
-        run: |
-          mkdir -p "${{ runner.temp }}/digests"
-          printf '%s\n' '${{ steps.build.outputs.digest }}' > "${{ runner.temp }}/digests/${{ matrix.arch }}"
-
-      - name: Upload image digest
+      - name: Upload verified candidate OCI layout
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: digests-${{ matrix.arch }}
-          path: ${{ runner.temp }}/digests/${{ matrix.arch }}
+          name: oci-${{ matrix.arch }}
+          path: ${{ runner.temp }}/artifacts/
           if-no-files-found: error
           retention-days: 1
 
-  publish-manifest:
-    name: Publish multi-arch manifest
-    needs: publish-platform
+  publish-image:
+    name: Publish verified multi-arch image digest
+    needs: [publish-oci, database-image]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    concurrency:
-      group: mirvmon-ghcr-publish
-      cancel-in-progress: false
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
 
-      - name: Download image digests
+      - name: Download candidate OCI artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: digests-*
-          path: ${{ runner.temp }}/digests
+          pattern: oci-*
+          path: ${{ runner.temp }}/platforms
           merge-multiple: true
 
-      - name: Configure Buildx
-        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - name: Validate both platform artifacts and combine OCI layout
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            test -f "$RUNNER_TEMP/platforms/$arch.tar"
+            test -f "$RUNNER_TEMP/platforms/$arch.json"
+            mkdir -p "$RUNNER_TEMP/layout-$arch"
+            tar -xf "$RUNNER_TEMP/platforms/$arch.tar" -C "$RUNNER_TEMP/layout-$arch"
+            python3 tools/oci_image.py inspect \
+              --layout "$RUNNER_TEMP/layout-$arch" \
+              --platforms "linux/$arch" \
+              --output-json "$RUNNER_TEMP/platforms/$arch-reinspected.json"
+            python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); assert a == b, f"OCI metadata mismatch for {sys.argv[1]}: {a} != {b}"' \
+              "$RUNNER_TEMP/platforms/$arch.json" "$RUNNER_TEMP/platforms/$arch-reinspected.json"
+          done
+          python3 tools/oci_image.py combine \
+            --output "$RUNNER_TEMP/combined" \
+            --platforms linux/amd64,linux/arm64 \
+            "$RUNNER_TEMP/layout-amd64" "$RUNNER_TEMP/layout-arm64" \
+            > "$RUNNER_TEMP/combined.json"
+          python3 -c 'import json,sys; combined=json.load(open(sys.argv[1])); expected=[json.load(open(p)) for p in sys.argv[2:]]; assert set(combined["platforms"]) == {"linux/amd64", "linux/arm64"}; assert all(combined["platforms"][pl] == info["platforms"][pl] for e in expected for pl, info in e["platforms"].items()); assert all(combined["top_digest"] != e["top_digest"] for e in expected)' \
+            "$RUNNER_TEMP/combined.json" "$RUNNER_TEMP/platforms/amd64-reinspected.json" "$RUNNER_TEMP/platforms/arm64-reinspected.json"
+
+      - name: Install Trivy and crane
+        env:
+          INSTALL_TRIVY: "1"
+          INSTALL_CRANE: "1"
+        run: bash tools/install_ci_tools.sh
 
       - name: Log in to GHCR
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -403,128 +421,79 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate image metadata
-        id: metadata
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=match,pattern=^v([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)$,group=1
-            type=match,pattern=^v([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$,group=1
-            type=match,pattern=^v([0-9]+\.[0-9]+)\.[0-9]+\.[0-9]+$,group=1
-            type=match,pattern=^v([0-9]+)\.[0-9]+\.[0-9]+\.[0-9]+$,group=1
-            type=sha,prefix=sha-
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
-
-      - name: Decide whether latest may be promoted
-        id: latest
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "Prerelease tag does not move latest."
-            exit 0
-          fi
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
-            echo "Invalid stable release tag: $GITHUB_REF_NAME" >&2
-            exit 1
-          fi
-          highest="$(git tag --list 'v*' \
-            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$' \
-            | sort -V | tail -n 1)"
-          if [ "$highest" = "$GITHUB_REF_NAME" ]; then
-            echo "allow=true" >> "$GITHUB_OUTPUT"
-            echo "Current tag is the highest stable release tag; latest may be promoted."
-          else
-            echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "Current tag $GITHUB_REF_NAME is older than $highest; latest stays on the newest verified release."
-          fi
-
-      - name: Create and publish multi-arch manifest
+      - name: Verify exact OCI layout, publish by digest and verify remote digest
         env:
-          IMAGE: ghcr.io/${{ github.repository }}
-          TAGS: ${{ steps.metadata.outputs.tags }}
-          ALLOW_LATEST: ${{ steps.latest.outputs.allow }}
+          CRANE_BIN: crane
         run: |
           set -euo pipefail
+          python3 tools/publish_image.py \
+            --layout "$RUNNER_TEMP/combined" \
+            --image "ghcr.io/${{ github.repository }}" \
+            --platforms linux/amd64,linux/arm64 \
+            --profile app \
+            --exceptions .trivyignore.yaml \
+            --scan-script tools/check_image_security.sh \
+            --crane crane \
+            --digest-out "$RUNNER_TEMP/verified-image.json"
 
-          latest_tag="${IMAGE}:latest"
-          tag_args=()
-          while IFS= read -r tag; do
-            [ -n "$tag" ] || continue
-            if [ "$tag" = "$latest_tag" ] && [ "$ALLOW_LATEST" != "true" ]; then
-              echo "Skipping latest promotion for $GITHUB_REF_NAME"
-              continue
-            fi
-            tag_args+=(--tag "$tag")
-          done <<< "$TAGS"
-          if [ "${#tag_args[@]}" -eq 0 ]; then
-            echo "No publication tags resolved." >&2
-            exit 1
-          fi
-
-          source_args=()
-          for digest_file in "${{ runner.temp }}/digests/"*; do
-            digest="$(cat "$digest_file")"
-            test -n "$digest"
-            source_args+=("${IMAGE}@${digest}")
-          done
-          if [ "${#source_args[@]}" -eq 0 ]; then
-            echo "No scanned image digests found." >&2
-            exit 1
-          fi
-
-          docker buildx imagetools create "${tag_args[@]}" "${source_args[@]}"
-
-          first_tag="${TAGS%%$'\n'*}"
-          docker buildx imagetools inspect "$first_tag"
+      - name: Upload verified image digest metadata
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: verified-image
+          path: ${{ runner.temp }}/verified-image.json
+          if-no-files-found: error
+          retention-days: 1
 
   publish-release:
-    name: Publish GitHub Release
-    needs: publish-manifest
+    name: Publish release lifecycle
+    needs: publish-image
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
+    concurrency:
+      group: mirvmon-release-lifecycle
+      cancel-in-progress: false
     permissions:
       contents: write
+      packages: write
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Create GitHub Release
+      - name: Download verified image digest metadata
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: verified-image
+          path: ${{ runner.temp }}/verified-image
+
+      - name: Install crane
         env:
+          INSTALL_TRIVY: "0"
+          INSTALL_CRANE: "1"
+        run: bash tools/install_ci_tools.sh
+
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish release and promote verified published aliases
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
-        shell: bash
+          CRANE_BIN: crane
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          notes="docs/releases/${tag}.md"
-
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "GitHub Release $tag already exists; nothing to do."
-            exit 0
-          fi
-
-          args=(
-            --verify-tag
-            --title "MirvMon $tag"
-            --notes-file "$notes"
-          )
-          if [[ "$tag" == *-* ]]; then
-            args+=(--prerelease)
-          fi
-
-          gh release create "$tag" "${args[@]}"
-
-      - name: Advance stable branch
-        if: ${{ !contains(github.ref_name, '-') }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          git push origin "$GITHUB_SHA:refs/heads/stable"
+          python3 tools/release_lifecycle.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$GITHUB_REF_NAME" \
+            --commit "$GITHUB_SHA" \
+            --image "ghcr.io/$GITHUB_REPOSITORY" \
+            --digest-file "$RUNNER_TEMP/verified-image/verified-image.json" \
+            --notes-file "docs/releases/${GITHUB_REF_NAME}.md" \
+            --git-root "$GITHUB_WORKSPACE" \
+            --remote origin

@@ -16,6 +16,7 @@ tests
 docs
 tools
 .trivyignore.yaml
+.trivyignore-db.yaml
 package.json
 package-lock.json
 phpunit.xml

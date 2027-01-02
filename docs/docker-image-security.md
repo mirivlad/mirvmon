@@ -109,10 +109,11 @@ Go build-стадии локально ограничены `GOMAXPROCS=2 GOFLAG
   бинарника Composer, обновлённого до 2.10.3). Для modern Go в runtime попадает
   только статический бинарник агента, Trivy `gobinary` — 0 находок; legacy
   бинарник остаётся с path-scoped исключением.
-- TimescaleDB 2.28.5 всё ещё содержит 177 fixable находок официального upstream
-  образа: 97 Alpine-пакетов (`libxml2`, `sqlite-libs`, `busybox`, `krb5`,
+- TimescaleDB 2.28.5 (pinned digest) на обеих архитектурах содержит 177 fixable
+  находок: 97 Alpine-пакетов (`libxml2`, `sqlite-libs`, `busybox`, `krb5`,
   `openssl` и др.) и Go stdlib внутри `gosu`, `timescaledb-tune`,
-  `timescaledb-parallel-copy`. Сравнение с 2.32.3 (107 находок, те же 30 CVEs
+  `timescaledb-parallel-copy`; это 51 уникальный CVE (1 CRITICAL + 50 HIGH,
+  68 package findings), KEV — 0. Сравнение с 2.32.3 (107 находок, те же 30 CVEs
   `gosu` и 5+5 `tune/parallel-copy`) показывает, что смена линии 2.28→2.32 сама
   по себе не устраняет fixable остаток и требует миграции extension; выбран
   patch 2.28.5 с PostgreSQL 17.12. Образ не пересобирался самовольно, чтобы не
@@ -124,7 +125,7 @@ Go build-стадии локально ограничены `GOMAXPROCS=2 GOFLAG
 
 ## Обоснованные исключения
 
-`.trivyignore.yaml` содержит 74 записи:
+`.trivyignore.yaml` (приложение) содержит 74 записи:
 - 41 CVE Debian trixie с `affected`/`fix_deferred` и привязкой к package PURL;
   для каждой указана причина недостижимости/остаточного риска и ссылка на
   Debian tracker; срок — 2027-06-30. Критичная `CVE-2026-6653` (libxml2)
@@ -140,65 +141,199 @@ Go build-стадии локально ограничены `GOMAXPROCS=2 GOFLAG
   `pkg:golang/stdlib@v1.20.14`; причина — compatibility pin Windows 7/8 и
   Server 2008 R2/2012, официальные Go vuln DB ссылки (`https://pkg.go.dev/vuln/GO-...`).
   Современные агенты (Go 1.26.12) не подпадают под исключение.
-- Политика запрещает «широкие» исключения для fixable HIGH/CRITICAL: они
-  допустимы только с `paths`, точным PURL и будущим `expired_at`; истёкшие
-  исключения, пустые PURLs, неизвестные ключи и неподдерживаемая структура
-  отчёта/KEV завершают проверку ошибкой (fail-closed). KEV любого severity
-  блокируется безусловно, даже если CVE есть в исключениях.
+
+`.trivyignore-db.yaml` (pinned TimescaleDB) содержит 51 запись (51 уникальный
+CVE, 68 package findings) до 2027-03-31; все записи path-scoped по точному
+target/бинарнику и package PURL, с указанием fixed upstream версии, причины
+отсутствия безопасного исправления в рамках ограничений и ссылки на Go/Alpine
+advisory. Политика запрещает «широкие» исключения для fixable HIGH/CRITICAL:
+они допустимы только с `paths`, точным PURL и будущим `expired_at`; истёкшие
+исключения, пустые PURLs, неизвестные ключи, пустой `Metadata`/`Results`,
+отсутствие обязательных OS/Go результатов или несоответствие image/digest/
+platform завершают проверку ошибкой (fail-closed). KEV любого severity
+блокируется безусловно, даже если CVE есть в исключениях.
+
+## TimescaleDB PG17: pinned digest, обе архитектуры и upgrade
+
+Pinned digest `timescale/timescaledb:2.28.5-pg17@sha256:0851c38001aa5468ff0534a4eeac72e28a91c68f183bc70a01459a4bc1e8f135`
+просканирован raw Trivy на `linux/amd64` и `linux/arm64`: результаты идентичны —
+177 находок (1 CRITICAL, 67 HIGH, 87 MEDIUM, 21 LOW, 1 UNKNOWN), все fixable,
+124 уникальных CVE; KEV — 0 (каталог 1883 CVE). Из них 51 уникальный CVE
+(1 CRITICAL + 50 HIGH, 68 package findings) входят в HIGH/CRITICAL:
+- 1 CRITICAL `CVE-2025-68121` + 29 HIGH CVE stdlib в `usr/local/bin/gosu`
+  (Go 1.24.6);
+- 5 HIGH CVE stdlib в `usr/local/bin/timescaledb-tune` и 5 в
+  `usr/local/bin/timescaledb-parallel-copy` (Go 1.27.3, пересекаются с gosu);
+- 17 HIGH CVE в Alpine-пакетах `libxml2` (7), `sqlite-libs` (6),
+  `busybox`/`busybox-binsh`/`ssl_client` (3), `krb5-libs` (2),
+  `libssl3`/`libcrypto3` (2; пересекаются).
+
+Почему безопасное исправление не сделано в этой задаче: официальный tag
+`2.28.5-pg17` собран 23.11.2026 и не пересобран с обновлёнными Alpine/Go
+пакетами; более новый официальный tag 2.32.3 всё равно содержит 107 fixable
+находок (включая те же 30 stdlib CVE gosu) и требует миграции extension-линии;
+самодельный DB image или переход на новую линию без согласования владельца
+запрещены условиями задачи. Это явный компромисс, требующий решения владельца:
+дождаться пересборки upstream tag или согласовать отдельную задачу на
+обновление/сборку DB image. В CI добавлен job `database-image`, который
+сканирует именно pinned digest на обеих архитектурах с прозрачной политикой:
+`.trivyignore-db.yaml` покрывает только перечисленные 51 CVE/68 findings с
+истечением 2027-03-31; любой новый C/H/KEV или просроченное исключение валит
+job. Raw-отчёт и таблица всех 51 C/H CVE ниже.
+
+Изолированный upgrade существующего volume проверен скриптом
+`tests/Acceptance/run-db-upgrade.sh` (CI job `container`): PostgreSQL 17.10 /
+TimescaleDB 2.28.3 с существующим volume → миграции приложения и тестовые
+данные → остановка → PostgreSQL 17.12 / TimescaleDB 2.28.5 на том же volume →
+`ALTER EXTENSION timescaledb UPDATE` (2.28.3 → 2.28.5) → повторный `bin/migrate`
+(схема current) → проверка сохранности данных, hypertables, continuous
+aggregates и вставка/чтение реальной метрики. Порядок для оператора: backup,
+остановка, замена DB image, запуск нового контейнера, выполнение
+`ALTER EXTENSION timescaledb UPDATE`, затем запуск app (миграции checksum
+идемпотентны). Production не изменялся.
+
+### TimescaleDB remaining fixable CRITICAL/HIGH (amd64 = arm64)
+
+| CVE | Severity | Packages / targets | Fixed upstream | KEV | Applicability / reason not fixed |
+| --- | --- | --- | --- | --- | --- |
+| CVE-2025-68121 | CRITICAL | stdlib (usr/local/bin/gosu) | 1.24.13, 1.25.7, 1.26.0-rc.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2025-61726 | HIGH | stdlib (usr/local/bin/gosu) | 1.24.12, 1.25.6 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2025-61729 | HIGH | stdlib (usr/local/bin/gosu) | 1.24.11, 1.25.5 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-107494 | HIGH | libcrypto3,libssl3 (Alpine OS layer) | 3.5.10-r0 | No | DB TLS disabled on private network; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-111943 | HIGH | stdlib (usr/local/bin/gosu) | 1.26.10, 1.27.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-119373 | HIGH | sqlite-libs (Alpine OS layer) | 3.54.1-r0 | No | SQLite not used by PostgreSQL/MirvMon runtime; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-119374 | HIGH | sqlite-libs (Alpine OS layer) | 3.54.1-r0 | No | SQLite not used by PostgreSQL/MirvMon runtime; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-119379 | HIGH | sqlite-libs (Alpine OS layer) | 3.54.1-r0 | No | SQLite not used by PostgreSQL/MirvMon runtime; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-119586 | HIGH | sqlite-libs (Alpine OS layer) | 3.54.1-r1 | No | SQLite not used by PostgreSQL/MirvMon runtime; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-11979 | HIGH | libxml2 (Alpine OS layer) | 2.13.9-r5 | No | PostgreSQL XML library on private DB network; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-124709 | HIGH | libcrypto3,libssl3 (Alpine OS layer) | 3.5.9-r2 | No | DB TLS disabled on private network; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-124747 | HIGH | busybox,busybox-binsh,ssl_client (Alpine OS layer) | 1.37.0-r35 | No | busybox init/healthcheck applets only; not exposed; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-137717 | HIGH | krb5-libs (Alpine OS layer) | 1.22.4-r0 | No | GSSAPI/Kerberos not configured; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-140044 | HIGH | busybox,busybox-binsh,ssl_client (Alpine OS layer) | 1.37.0-r32 | No | busybox init/healthcheck applets only; not exposed; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-144713 | HIGH | krb5-libs (Alpine OS layer) | 1.22.4-r0 | No | GSSAPI/Kerberos not configured; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-154739 | HIGH | sqlite-libs (Alpine OS layer) | 3.54.1-r2 | No | SQLite not used by PostgreSQL/MirvMon runtime; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-154740 | HIGH | sqlite-libs (Alpine OS layer) | 3.54.1-r2 | No | SQLite not used by PostgreSQL/MirvMon runtime; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-25679 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.8, 1.26.1 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-27145 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.11, 1.26.4 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-32280 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.9, 1.26.2 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-32281 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.9, 1.26.2 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-32283 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.9, 1.26.2 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-33811 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.10, 1.26.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-33814 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.10, 1.26.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-33818 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.13, 1.26.6, 1.27.0-rc.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-38754 | HIGH | busybox,busybox-binsh,ssl_client (Alpine OS layer) | 1.37.0-r33 | No | busybox init/healthcheck applets only; not exposed; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-39820 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.10, 1.26.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-39821 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.13, 1.26.6, 1.27.0-rc.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-39822 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.12, 1.26.5, 1.27.0-rc.2 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-39836 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.10, 1.26.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-42499 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.10, 1.26.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-42504 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.11, 1.26.4 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-56853 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.13, 1.26.6, 1.27.0-rc.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-56858 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.13, 1.26.6, 1.27.0-rc.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-56859 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.13, 1.26.6, 1.27.0-rc.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-56860 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.13, 1.26.6, 1.27.0-rc.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-56862 | HIGH | stdlib (usr/local/bin/gosu) | 1.25.13, 1.26.6, 1.27.0-rc.3 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-78667 | HIGH | stdlib (usr/local/bin/gosu) | 1.26.9, 1.27.2 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-78669 | HIGH | stdlib (usr/local/bin/gosu) | 1.26.9, 1.27.2 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-86138 | HIGH | libxml2 (Alpine OS layer) | 2.13.9-r4 | No | PostgreSQL XML library on private DB network; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-86139 | HIGH | libxml2 (Alpine OS layer) | 2.13.9-r4 | No | PostgreSQL XML library on private DB network; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-86140 | HIGH | libxml2 (Alpine OS layer) | 2.13.9-r4 | No | PostgreSQL XML library on private DB network; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-86142 | HIGH | libxml2 (Alpine OS layer) | 2.13.9-r4 | No | PostgreSQL XML library on private DB network; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-86143 | HIGH | libxml2 (Alpine OS layer) | 2.13.9-r4 | No | PostgreSQL XML library on private DB network; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-86144 | HIGH | libxml2 (Alpine OS layer) | 2.13.9-r3 | No | PostgreSQL XML library on private DB network; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-97031 | HIGH | stdlib (usr/local/bin/gosu) | 1.26.9, 1.27.2 | No | gosu entrypoint only; needs upstream Go rebuild; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-97044 | HIGH | stdlib (usr/local/bin/gosu, usr/local/bin/timescaledb-parallel-copy, usr/local/bin/timescaledb-tune) | 1.26.12, 1.27.5 | No | CLI helper not invoked by Compose postgres runtime; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-97048 | HIGH | stdlib (usr/local/bin/gosu, usr/local/bin/timescaledb-parallel-copy, usr/local/bin/timescaledb-tune) | 1.26.12, 1.27.5 | No | CLI helper not invoked by Compose postgres runtime; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-97049 | HIGH | stdlib (usr/local/bin/gosu, usr/local/bin/timescaledb-parallel-copy, usr/local/bin/timescaledb-tune) | 1.26.12, 1.27.5 | No | CLI helper not invoked by Compose postgres runtime; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-97050 | HIGH | stdlib (usr/local/bin/timescaledb-parallel-copy, usr/local/bin/timescaledb-tune) | 1.27.5 | No | CLI helper not invoked by Compose postgres runtime; official pinned image not rebuilt; custom DB image needs owner approval |
+| CVE-2026-97053 | HIGH | stdlib (usr/local/bin/gosu, usr/local/bin/timescaledb-parallel-copy, usr/local/bin/timescaledb-tune) | 1.26.12, 1.27.5 | No | CLI helper not invoked by Compose postgres runtime; official pinned image not rebuilt; custom DB image needs owner approval |
 
 ## Проверка в CI и публикационный gate
 
-- `tools/check_image_vulns.py` — fail-closed проверка структуры Trivy JSON и CISA
-  KEV JSON, валидация исключений (CVE, PURL, path-scope, evidence URL, срок) и
-  политики: fixable HIGH/CRITICAL запрещены, кроме path-scoped compatibility
-  исключений; все оставшиеся HIGH/CRITICAL должны иметь обоснованное
-  исключение; KEV любого severity запрещён. `tests/Security/test_image_policy.py`
-  покрывает 14 unit-сценариев, включая повреждённые отчёты/KEV, истёкшие и
-  неограниченные исключения, path-scope и блокировку promotion при ошибке.
+- `tools/check_image_vulns.py` — fail-closed проверка структуры Trivy JSON и
+  CISA KEV JSON, полноты app/database отчёта (expected image/artifact, platform,
+  ImageID/config, OS packages и обязательные Go/composer targets), валидация
+  исключений (CVE, PURL, path-scope, evidence URL, срок) и политики: fixable
+  HIGH/CRITICAL запрещены, кроме path-scoped compatibility исключений; все
+  оставшиеся HIGH/CRITICAL должны иметь обоснованное исключение; KEV любого
+  severity запрещён. Пустой `Metadata`/`Results` и усечённый или чужой отчёт
+  отклоняются.
 - `tools/check_image_security.sh IMAGE [PLATFORMS]` валидирует манифест, заново
   скачивает и валидирует CISA KEV, затем для каждой платформы делает raw Trivy
-  scan без ignore (`--ignorefile ""`), применяет Python policy и отдельный
-  Trivy scan `vuln,secret,misconfig` с `--severity HIGH,CRITICAL --exit-code 1`
-  и `.trivyignore.yaml`.
+  scan без ignore (`--ignorefile ""`), применяет Python policy с ожидаемыми
+  artifact/platform/image-id и отдельный Trivy scan `vuln,secret,misconfig` с
+  `--severity HIGH,CRITICAL --exit-code 1` и выбранным manifest исключений.
 - Job `container` (linux/amd64) и `container-arm64` (linux/arm64) собирают
-  образ с `pull: true`, проверяют политику и сканируют итоговый локальный образ;
-  на PR/ветках публикации нет.
-- `publish-platform` (только tag) собирает с `pull: true` и публикует образ
-  только **по digest** (`push-by-digest=true,name-canonical=true`), затем
-  сканирует именно этот опубликованный digest (`TRIVY_IMAGE_SRC=remote`) до
-  экспорта digest-артефакта. Без успешного скана артефакт не создаётся,
-  `publish-manifest` не запускается.
-- `publish-manifest` не содержит `docker/build-push-action`: он только собирает
-  multi-arch manifest из уже проверенных digest-артефактов и создаёт теги.
-  `latest` выставляется только для stable semver-тега, который является
-  наивысшим stable-тегом в git, после проверки; публикации сериализованы
-  `concurrency: mirvmon-ghcr-publish`. Старый/backport тег не откатывает
-  `latest` назад.
-- `publish-release` по-прежнему зависит от `publish-manifest`; push рабочей
-  ветки не запускает `publish-*` (они `if: github.ref_type == 'tag'`) и не
-  запускает `release.yml` (он реагирует только на `release/v*`). PR и ветка не
-  публикуют релиз.
+  образ с `pull: true`, проверяют политику и сканируют итоговый локальный образ
+  с проверкой image-id; `container` также выполняет backup/DR acceptance и
+  изолированный DB upgrade 2.28.3→2.28.5. Job `database-image` сканирует pinned
+  TimescaleDB digest на обеих архитектурах с `.trivyignore-db.yaml` и сохраняет
+  raw Trivy JSON обоих архитектур как artifact `timescale-db-trivy-reports`
+  (retention 30 дней).
+- `publish-oci` (только tag, matrix amd64/arm64) собирает candidate OCI archive
+  (`type=oci`, `provenance=mode=max`, `sbom=true`) **без публичного push**,
+  проверяет OCI layout (`tools/oci_image.py inspect`: manifest/config/attestation
+  digests и платформа), сканирует exact OCI layout с проверкой config digest,
+  и только затем загружает OCI archive/metadata как Actions artifact. В GHCR
+  ничего не отправляется.
+- `publish-image` (после `publish-oci` и `database-image`) скачивает оба
+  platform artifact, повторно проверяет совпадение metadata, собирает
+  multi-arch OCI layout (`tools/oci_image.py combine`) из обоих проверенных
+  platform layouts, снова сканирует обе платформы exact combined layout, затем
+  `tools/publish_image.py` отправляет **этот же** OCI layout в GHCR только по
+  digest через `crane` (без пересборки), сверяет remote digest и descriptors
+  (`tools/oci_image.py verify-remote`), повторяет remote Trivy scan обеих
+  платформ и только после этого создаёт artifact с verified digest. При CVE
+  или ошибке скана публичный push/verified digest не появляются.
+- `publish-release` (jobs lifecycle сериализованы `concurrency:
+  mirvmon-release-lifecycle`) работает только с confirmed public stable
+  releases из GitHub Releases API и проверенным digest из release body marker:
+  сначала публикует GitHub Release с marker/notes; если release API failed,
+  теги/stable/latest не меняются. Только после подтверждённого release и
+  verified digest обновляются immutable version/sha tags, stable branch
+  (только вперёд, `--force-with-lease`, без rollback), patch/minor/major
+  floating aliases по подтверждённым published releases и последним `latest`.
+  Более высокий git tag с failed CI без release игнорируется; prerelease
+  получает только exact prerelease/sha теги и не трогает latest/stable/floating;
+  поздний backport обновляет свою линию, но не latest/stable/major; повтор после
+  частичного сбоя идемпотентно завершает оставшиеся promotions.
+- Push рабочей ветки не запускает `publish-*` (они `if: github.ref_type ==
+  'tag'`) и не запускает `release.yml` (он реагирует только на `release/v*`).
+  PR и ветка не публикуют релиз.
 
 ## Проверки и совместимость
 
-- Trivy raw + policy + accepted scan для итогового локального образа
-  `mirvmon:audit-after` (config `sha256:7a292e6e…`, amd64) — PASS; accepted scan
-  0 HIGH/CRITICAL после исключений, secrets 0, misconfig 0.
-- Python policy tests: `python3 -m unittest discover -s tests/Security -p 'test_*.py' -v` — 14 PASS.
+- Python tests (`python3 -m unittest discover -s tests/Security -p 'test_*.py' -v`):
+  35 PASS — policy completeness/exception/KEV, OCI layout inspect/combine/remote
+  verify, publish gate fail-closed (scan/push/verify failure) и 9 executable
+  release lifecycle scenarios (success, higher failed tag, backport, prerelease,
+  four-component hotfix, release API failure, partial tag failure resume,
+  stable push failure resume, existing release digest mismatch). Independent
+  review fixture `/tmp/mm372-review.r41WKu` injected `Metadata={}, Results=[]`
+  is rejected.
+- Trivy raw + policy + accepted scan: app amd64/arm64 (1307/1300 находок;
+  fixable 89, 33 path-scoped legacy; 0 unreviewed, 0 KEV); database pinned digest
+  amd64/arm64 (177; 68 path-scoped C/H exceptions, 0 unreviewed, 0 KEV; accepted
+  scan 0 HIGH/CRITICAL). Локальный OCI layout scan и remote scan в publish gate
+  проверяют совпадение config digest и platform.
 - PHP: `composer validate --strict`, `composer audit`, `composer analyse`,
-  `composer test` (PHPUnit, включая новые contract-тесты image security).
+  `composer test` (PHPUnit, включая contract-тесты image security/OCI gate),
+  full integration с чистой TimescaleDB 2.28.5.
 - Agent: `GOMAXPROCS=2 go test -p=2 ./...`, `GOMAXPROCS=2 go test -p=2 -race ./...`,
   Windows amd64 cross-build; modern Go 1.26.12 и legacy Go 1.20.14.
-- Docker/Compose: `shellcheck docker/*.sh tests/Acceptance/*.sh`; Compose config
-  с env-file; clean изолированный двухконтейнерный старт нового app image и
-  TimescaleDB 2.28.5 с проверками `/livez`, `/readyz`; миграции и healthcheck.
-- TimescaleDB 2.28.5: PostgreSQL 17.12, `timescaledb` extension стартует,
-  миграции MirvMon применяются; путь обновления 2.28.3→2.28.5 patch-совместимый,
-  данные и volume не менялись. Production не изменялся.
+- Docker/Compose: `shellcheck docker/*.sh tests/Acceptance/*.sh tools/*.sh`;
+  Compose config с env-file; clean изолированный двухконтейнерный старт нового
+  app image и TimescaleDB 2.28.5 с проверками `/livez`, `/readyz`; миграции и
+  healthcheck; `tests/Acceptance/run-db-upgrade.sh` PASS (PG 17.10/TS 2.28.3 с
+  существующим volume → PG 17.12/TS 2.28.5, extension update, app migrate,
+  данные/hypertables/continuous aggregates/реальная метрика сохранены).
+- `tests/Acceptance/run-backup-dr.sh` PASS; OCI combined layout локально проверен
+  с `crane push` в локальный registry, `verify-remote` и remote Trivy scan
+  обеих платформ; production не изменялся.
 - Проверка по поддерживаемым архитектурам: linux/amd64 и linux/arm64 собираются
-  и сканируются в CI на tag-time digest; для обеих платформ приложен
-  multi-arch manifest. Локально на amd64 собран `--pull --no-cache` образ;
-  arm64 проверяется hosted CI.
+  в matrix, сканируются и объединяются в multi-arch OCI manifest; CI exact SHA
+  подтверждает обе архитектуры. Локально amd64 собран `--pull --no-cache`;
+  arm64 выполняется hosted CI.
 
 ## Остаточные ограничения и пересмотр
 
@@ -212,9 +347,12 @@ Go build-стадии локально ограничены `GOMAXPROCS=2 GOFLAG
    Windows/Linux agent собирается Go 1.26.12 и чист. При отказе от Windows 7/8
    исключения и legacy-стадию нужно удалить отдельной задачей.
 3. Официальный TimescaleDB 2.28.5 image имеет 177 fixable upstream находок
-   (Alpine + встроенные Go-утилиты); он не собирается из исходников MirvMon.
-   Нужна пересборка/обновление upstream образа либо отдельное согласованное
-   решение; production Compose и текущая БД не изменялись.
+   (51 уникальный CVE / 68 C/H package findings) и не собирается из исходников
+   MirvMon. `.trivyignore-db.yaml` ограничивает их path-scoped записями до
+   2027-03-31 и CI job `database-image` блокирует новые C/H/KEV; для устранения
+   нужна пересборка upstream tag или отдельное согласование владельца на
+   custom DB image/новую extension линию. Production Compose, DB volume и
+   production не изменялись.
 4. Исключения не являются заменой изоляции контейнера: сохраняются
    `read_only`, `cap_drop: ALL`, `no-new-privileges`, `USER app` (UID 10001),
    `SESSION_SECURE=1`, CSP/CSRF/secret handling без изменений.

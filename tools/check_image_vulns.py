@@ -23,6 +23,54 @@ from typing import Any
 VALID_SEVERITIES = {"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}
 HIGH_CRITICAL = {"HIGH", "CRITICAL"}
 CVE_RE = re.compile(r"CVE-\d{4}-\d+")
+SHA256_RE = re.compile(r"sha256:[0-9a-f]{64}")
+
+APP_REQUIRED_RESULTS = (
+    {"class": "os-pkgs", "types": {"debian"}},
+    {
+        "class": "lang-pkgs",
+        "types": {"gobinary"},
+        "target": "app/agent-dist/mirvmon-agent-linux-amd64",
+    },
+    {
+        "class": "lang-pkgs",
+        "types": {"gobinary"},
+        "target": "app/agent-dist/mirvmon-agent-windows-amd64.exe",
+    },
+    {
+        "class": "lang-pkgs",
+        "types": {"gobinary"},
+        "target": "app/agent-dist/mirvmon-agent-windows-legacy-amd64.exe",
+    },
+    {
+        "class": "lang-pkgs",
+        "types": {"gobinary"},
+        "target": "usr/local/bin/frankenphp",
+    },
+    {
+        "class": "lang-pkgs",
+        "types": {"composer-vendor", "composer"},
+        "target": "app/vendor/composer/installed.json",
+    },
+)
+DATABASE_REQUIRED_RESULTS = (
+    {"class": "os-pkgs", "types": {"alpine"}},
+    {
+        "class": "lang-pkgs",
+        "types": {"gobinary"},
+        "target": "usr/local/bin/gosu",
+    },
+    {
+        "class": "lang-pkgs",
+        "types": {"gobinary"},
+        "target": "usr/local/bin/timescaledb-parallel-copy",
+    },
+    {
+        "class": "lang-pkgs",
+        "types": {"gobinary"},
+        "target": "usr/local/bin/timescaledb-tune",
+    },
+)
 
 
 def load_json(path: str | Path) -> Any:
@@ -88,6 +136,89 @@ def validate_report(report: Any) -> None:
             identifier = vuln.get("PkgIdentifier")
             if identifier is not None and not isinstance(identifier, dict):
                 raise ValueError(f"{vprefix}.PkgIdentifier must be an object")
+
+
+def validate_report_completeness(
+    report: Any,
+    *,
+    profile: str,
+    expected_platform: str | None = None,
+    expected_artifact: str | None = None,
+    expected_image_id: str | None = None,
+) -> None:
+    if profile not in {"app", "database"}:
+        raise ValueError(f"unsupported image profile {profile!r}")
+    validate_report(report)
+    metadata = report.get("Metadata")
+    if not isinstance(metadata, dict) or not metadata:
+        raise ValueError("Trivy report Metadata is empty")
+    os_info = metadata.get("OS")
+    if not isinstance(os_info, dict):
+        raise ValueError("Trivy report Metadata.OS is missing")
+    for field in ("Family", "Name"):
+        _require_non_empty_string(os_info.get(field), f"Trivy report Metadata.OS.{field}")
+    image_id = _require_non_empty_string(
+        metadata.get("ImageID"), "Trivy report Metadata.ImageID"
+    )
+    if not SHA256_RE.fullmatch(image_id):
+        raise ValueError(f"Trivy report Metadata.ImageID is not a sha256 digest: {image_id!r}")
+    if expected_image_id and image_id != expected_image_id:
+        raise ValueError(
+            f"Trivy report image mismatch: expected {expected_image_id}, got {image_id}"
+        )
+    config = metadata.get("ImageConfig")
+    if not isinstance(config, dict):
+        raise ValueError("Trivy report Metadata.ImageConfig is missing")
+    config_os = _require_non_empty_string(
+        config.get("os"), "Trivy report Metadata.ImageConfig.os"
+    )
+    config_arch = _require_non_empty_string(
+        config.get("architecture"), "Trivy report Metadata.ImageConfig.architecture"
+    )
+    if expected_platform:
+        if expected_platform.count("/") != 1:
+            raise ValueError(f"invalid expected platform {expected_platform!r}")
+        want_os, want_arch = expected_platform.split("/", 1)
+        if (config_os, config_arch) != (want_os, want_arch):
+            raise ValueError(
+                f"Trivy report platform mismatch: expected {expected_platform}, "
+                f"got {config_os}/{config_arch}"
+            )
+    if expected_artifact and report.get("ArtifactName") != expected_artifact:
+        raise ValueError(
+            f"Trivy report artifact mismatch: expected {expected_artifact!r}, "
+            f"got {report.get('ArtifactName')!r}"
+        )
+    results = report.get("Results")
+    if not isinstance(results, list) or not results:
+        raise ValueError("Trivy report Results is empty")
+    expected_family = "alpine" if profile == "database" else "debian"
+    if str(os_info.get("Family", "")).lower() != expected_family:
+        raise ValueError(
+            f"Trivy report OS family {os_info.get('Family')!r} does not match "
+            f"expected {expected_family!r}"
+        )
+    required = APP_REQUIRED_RESULTS if profile == "app" else DATABASE_REQUIRED_RESULTS
+    for requirement in required:
+        target = requirement.get("target")
+        matched = False
+        for result in results:
+            if not isinstance(result, dict):
+                continue
+            if result.get("Class") != requirement["class"]:
+                continue
+            if result.get("Type") not in requirement["types"]:
+                continue
+            if target is not None and result.get("Target") != target:
+                continue
+            matched = True
+            break
+        if not matched:
+            label = target or f"{requirement['class']}/{sorted(requirement['types'])}"
+            raise ValueError(
+                f"Trivy report lacks required analysis result for {label} "
+                f"({profile} profile)"
+            )
 
 
 def _validate_paths(paths: Any, field: str) -> list[str]:
@@ -321,8 +452,19 @@ def evaluate_report(
     report: Any,
     kev_ids: set[str],
     exception_entries: list[tuple[str, dict[str, Any]]] | None = None,
+    *,
+    profile: str = "app",
+    expected_platform: str | None = None,
+    expected_artifact: str | None = None,
+    expected_image_id: str | None = None,
 ) -> tuple[list[str], dict[str, int]]:
-    validate_report(report)
+    validate_report_completeness(
+        report,
+        profile=profile,
+        expected_platform=expected_platform,
+        expected_artifact=expected_artifact,
+        expected_image_id=expected_image_id,
+    )
     vulnerability_exceptions = [
         entry
         for section, entry in (exception_entries or [])
@@ -399,6 +541,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--exceptions", help="targeted .trivyignore.yaml manifest path"
     )
+    parser.add_argument("--profile", choices=["app", "database"], default="app")
+    parser.add_argument("--expected-platform")
+    parser.add_argument("--expected-artifact")
+    parser.add_argument("--expected-image-id")
     parser.add_argument(
         "--today", default=dt.date.today().isoformat(), help="override date for tests"
     )
@@ -436,7 +582,13 @@ def main(argv: list[str] | None = None) -> int:
         try:
             report = load_json(args.report)
             report_failures, report_stats = evaluate_report(
-                report, kev_ids, exception_entries
+                report,
+                kev_ids,
+                exception_entries,
+                profile=args.profile,
+                expected_platform=args.expected_platform,
+                expected_artifact=args.expected_artifact,
+                expected_image_id=args.expected_image_id,
             )
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f"policy check error: {exc}", file=sys.stderr)
