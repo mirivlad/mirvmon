@@ -51,6 +51,8 @@ final class ImageSecurityContractTest extends TestCase
             $ci
         );
         self::assertStringContainsString('TRIVY_IMAGE_SRC: remote', $ci);
+        self::assertStringContainsString('trivy_arch="ARM64"', $ci);
+        self::assertStringContainsString('Linux-${trivy_arch}.tar.gz', $ci);
         self::assertStringContainsString(
             'bash tools/check_image_security.sh "ghcr.io/${{ github.repository }}@${IMAGE_DIGEST}" "${{ matrix.platform }}"',
             $ci

@@ -176,7 +176,12 @@ jobs:
           TRIVY_VERSION: 0.77.0
         run: |
           set -euo pipefail
-          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          case "$(uname -m)" in
+            x86_64|amd64) trivy_arch="64bit" ;;
+            aarch64|arm64) trivy_arch="ARM64" ;;
+            *) echo "Unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          archive="trivy_${TRIVY_VERSION}_Linux-${trivy_arch}.tar.gz"
           base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
           mkdir -p /tmp/trivy-scan
           cd /tmp/trivy-scan
@@ -221,7 +226,12 @@ jobs:
           TRIVY_VERSION: 0.77.0
         run: |
           set -euo pipefail
-          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          case "$(uname -m)" in
+            x86_64|amd64) trivy_arch="64bit" ;;
+            aarch64|arm64) trivy_arch="ARM64" ;;
+            *) echo "Unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          archive="trivy_${TRIVY_VERSION}_Linux-${trivy_arch}.tar.gz"
           base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
           mkdir -p /tmp/trivy-scan
           cd /tmp/trivy-scan
@@ -323,7 +333,12 @@ jobs:
           TRIVY_VERSION: 0.77.0
         run: |
           set -euo pipefail
-          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          case "$(uname -m)" in
+            x86_64|amd64) trivy_arch="64bit" ;;
+            aarch64|arm64) trivy_arch="ARM64" ;;
+            *) echo "Unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          archive="trivy_${TRIVY_VERSION}_Linux-${trivy_arch}.tar.gz"
           base_url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
           mkdir -p /tmp/trivy-scan
           cd /tmp/trivy-scan
