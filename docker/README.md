@@ -146,11 +146,34 @@ docker compose -f docker/docker-compose.yml exec -T db \
 ```
 
 Patch upgrades inside the TimescaleDB 2.28 line (for example `2.28.3-pg17` to
-`2.28.5-pg17`) keep the same volume. Take a backup, stop the stack, deploy the
-new pinned DB image, run `ALTER EXTENSION timescaledb UPDATE;` in the database,
-then start the app; the existing migrations remain checksum-protected and
-idempotent. The isolated upgrade path is covered by
-`tests/Acceptance/run-db-upgrade.sh`.
+`2.28.5-pg17`) keep the same `db_data` volume and `APP_KEY`. Take a backup,
+update `MIRVMON_IMAGE` to the new release, keep the new pinned database image
+from `docker/docker-compose.yml`, and run the normal redeploy
+(`docker compose up -d --wait` or Arcane/Portainer redeploy) without changing
+volumes or secrets. During startup the app entrypoint waits for the database,
+updates the installed `timescaledb` extension to the version packaged by the
+pinned database image in a separate fresh database session before migrations,
+workers and HTTP, then runs the checksum-protected migrations. A fresh database
+and an already current extension are idempotent no-ops. Startup fails closed
+with an actionable diagnostic if the installed version is newer than the
+server, no update path exists, the database role does not own the extension or
+is not a superuser, or `ALTER EXTENSION` fails or times out; no partial
+migration or HTTP/worker start occurs.
+
+For an external PostgreSQL/TimescaleDB server (not the Compose `db` service),
+install the matching server/extension binaries using your DBA procedure and
+take a backup first. The app role must own the extension or be a superuser;
+otherwise run `ALTER EXTENSION timescaledb UPDATE;` once as the extension
+owner/superuser before starting the app, or use that owner role for the
+one-time database upgrade. Do not grant broad privileges to the application
+role just to avoid this step. On any upgrade error, keep the existing volume
+and data; inspect the diagnostic and database logs, and restore the
+pre-upgrade backup into the previous compatible stack if you need to roll back.
+TimescaleDB/PostgreSQL extension downgrades in place are not supported; do not
+attempt a binary/extension downgrade on the existing volume. Acceptance
+coverage: `tests/Acceptance/run-compose-upgrade.sh` exercises the real Compose
+v0.11.0/TimescaleDB 2.28.3 -> 2.28.5 redeploy and its negative cases, and
+`tests/Acceptance/run-db-upgrade.sh` covers the lower-level database upgrade.
 
 Контейнер `app` запускает под `supervisord` семь процессов от
 непривилегированного пользователя: FrankenPHP, `connectivity-worker`,
@@ -182,6 +205,8 @@ samples хранятся 30 days ориентировочно; hourly/daily aggr
 строить историю до 365 days при соответствующей retention policy.
 
 Database migrations run under an advisory lock whenever the app container
-starts. Applied files are checksum-protected in `schema_migrations`.
+starts. Applied files are checksum-protected in `schema_migrations`; the
+advisory lock is acquired before creating the migration ledger so concurrent
+app starts serialize safely.
 The database health check waits for the final PID 1 postmaster rather than the
 temporary server used by the TimescaleDB initialization and tuning scripts.

@@ -1,0 +1,17 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use App\Database\TimescaleDbExtensionUpgrader;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+try {
+    $message = TimescaleDbExtensionUpgrader::fromEnvironment()->upgrade();
+    fwrite(STDOUT, $message . "\n");
+    exit(0);
+} catch (Throwable $exception) {
+    fwrite(STDERR, 'TimescaleDB extension upgrade failed: ' . $exception->getMessage() . "\n");
+    exit(1);
+}

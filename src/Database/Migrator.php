@@ -23,18 +23,21 @@ final class Migrator
      */
     public function migrate(): array
     {
-        $this->pdo->exec(
-            'CREATE TABLE IF NOT EXISTS schema_migrations (
-                version TEXT PRIMARY KEY,
-                checksum CHAR(64) NOT NULL,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-            )'
-        );
+        // Acquire the advisory lock before CREATE TABLE IF NOT EXISTS: two
+        // concurrent starts can otherwise race on conflicting catalog rows.
         $this->pdo->query(
             "SELECT pg_advisory_lock(hashtext('" . self::LOCK_NAME . "'))"
         );
 
         try {
+            $this->pdo->exec(
+                'CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    checksum CHAR(64) NOT NULL,
+                    applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )'
+            );
+
             return $this->applyPendingMigrations();
         } finally {
             $this->pdo->query(

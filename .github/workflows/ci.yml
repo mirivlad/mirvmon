@@ -194,6 +194,11 @@ jobs:
           MIRVMON_IMAGE: mirvmon:test
         run: tests/Acceptance/run-db-upgrade.sh
 
+      - name: Real Compose v0.11.0 to 2.28.5 upgrade acceptance
+        env:
+          MIRVMON_IMAGE: mirvmon:test
+        run: tests/Acceptance/run-compose-upgrade.sh
+
   container-arm64:
     name: Container / arm64
     runs-on: ubuntu-24.04-arm
