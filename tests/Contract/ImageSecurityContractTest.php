@@ -92,6 +92,11 @@ final class ImageSecurityContractTest extends TestCase
         self::assertStringNotContainsString('docker/build-push-action', $image);
         self::assertStringContainsString('needs: [publish-oci, database-image]', $image);
         self::assertStringContainsString('tools/oci_image.py combine', $image);
+        self::assertStringContainsString(
+            'combined["platforms"][pl] == info for e in expected',
+            $image
+        );
+        self::assertStringNotContainsString('info["platforms"][pl]', $image);
         self::assertStringContainsString('tools/publish_image.py', $image);
         self::assertStringContainsString('verified-image', $image);
         self::assertStringContainsString('needs: publish-image', $release);
