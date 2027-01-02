@@ -309,10 +309,11 @@ aggregates и вставка/чтение реальной метрики. По�
 ## Проверки и совместимость
 
 - Python tests (`python3 -m unittest discover -s tests/Security -p 'test_*.py' -v`):
-  43 PASS — policy completeness/exception/KEV, OCI layout
+  44 PASS — policy completeness/exception/KEV, OCI layout
   inspect/combine/extract-platform/remote verify, publish gate fail-closed
-  (scan/push/verify failure on first and second platform), 12 executable
-  release lifecycle scenarios (success, higher failed tag, backport, prerelease,
+  (scan/push/verify failure on first and second platform), 13 executable
+  release lifecycle scenarios (success, eventually consistent release list,
+  higher failed tag, backport, prerelease,
   four-component hotfix, release API failure, partial tag failure resume,
   stable push failure resume, existing release digest mismatch, uncertain
   immutable lookup, uncertain verified digest lookup, confirmed 404 promotion)

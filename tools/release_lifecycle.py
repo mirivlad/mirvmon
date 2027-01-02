@@ -448,7 +448,7 @@ def run_lifecycle(args: argparse.Namespace) -> None:
                     f"{max(observed_versions)} to {version}"
                 )
 
-    _ensure_release(
+    published_release = _ensure_release(
         client,
         tag=tag,
         digest=digest,
@@ -459,7 +459,6 @@ def run_lifecycle(args: argparse.Namespace) -> None:
     )
 
     releases = client.list_releases()
-    stable = _stable_releases(releases)
     current_stable_release = next(
         (
             rel
@@ -469,9 +468,17 @@ def run_lifecycle(args: argparse.Namespace) -> None:
         None,
     )
     if current_stable_release is None:
-        raise LifecycleError(f"published release {tag} is not visible in GitHub releases API")
+        # The list endpoint can briefly omit a just-created published release.
+        current_stable_release = published_release
+        releases = [
+            published_release,
+            *[rel for rel in releases if rel.get("tag_name") != tag],
+        ]
+    if current_stable_release.get("draft"):
+        raise LifecycleError(f"published release {tag} is still a draft")
     if digest_marker(str(current_stable_release.get("body") or "")) != digest:
         raise LifecycleError(f"published release {tag} digest marker changed")
+    stable = _stable_releases(releases)
     if stable_version(tag) is not None and not any(t == tag for _, t in stable):
         stable.append((version, tag))
 

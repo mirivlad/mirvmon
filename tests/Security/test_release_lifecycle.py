@@ -22,6 +22,8 @@ class MockGitHub:
         self.next_id = 1
         self.fail_create = 0
         self.fail_patch = 0
+        self.hide_created_in_next_list = False
+        self.hidden_from_list: str | None = None
         self.requests: list[tuple[str, str]] = []
         self.lock = threading.Lock()
         mock = self
@@ -43,7 +45,14 @@ class MockGitHub:
                 with mock.lock:
                     mock.requests.append(("GET", parsed.path))
                     if parsed.path == "/repos/test/repo/releases":
-                        self._json(200, list(mock.releases))
+                        releases = list(mock.releases)
+                        if mock.hidden_from_list is not None:
+                            releases = [
+                                r for r in releases
+                                if r["tag_name"] != mock.hidden_from_list
+                            ]
+                            mock.hidden_from_list = None
+                        self._json(200, releases)
                         return
                     prefix = "/repos/test/repo/releases/tags/"
                     if parsed.path.startswith(prefix):
@@ -82,6 +91,9 @@ class MockGitHub:
                     }
                     mock.next_id += 1
                     mock.releases.append(release)
+                    if mock.hide_created_in_next_list:
+                        mock.hidden_from_list = payload["tag_name"]
+                        mock.hide_created_in_next_list = False
                 self._json(201, release)
 
             def do_PATCH(self):
@@ -344,6 +356,29 @@ class ReleaseLifecycleTests(unittest.TestCase):
         release = next(r for r in self.github.releases if r["tag_name"] == "v0.11.0")
         self.assertFalse(release["prerelease"])
         self.assertEqual(release["make_latest"], "true")
+        self.assertIn(f"mirvmon-image-digest: {self.digest}", release["body"])
+
+    def test_eventually_consistent_release_list_still_promotes_created_release(self):
+        self.init_registry(
+            tags={
+                f"{self.image}:latest": self.old_digest,
+                f"{self.image}:0": self.old_digest,
+                f"{self.image}:0.11": self.old_digest,
+            }
+        )
+        self.set_stable(self.base_commit)
+        self.github.hide_created_in_next_list = True
+        commit = self.new_commit("release v0.11.3")
+        self.tag("v0.11.3", commit)
+        result = self.run_lifecycle("v0.11.3", commit)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        tags = self.registry_state()["tags"]
+        for alias in ("0.11.3", f"sha-{commit[:7]}", "0.11", "0", "latest"):
+            self.assertEqual(tags[f"{self.image}:{alias}"], self.digest, alias)
+        self.assertEqual(self.stable_commit(), commit)
+        release = next(
+            r for r in self.github.releases if r["tag_name"] == "v0.11.3"
+        )
         self.assertIn(f"mirvmon-image-digest: {self.digest}", release["body"])
 
     def test_higher_unreleased_git_tag_does_not_block_latest(self):

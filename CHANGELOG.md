@@ -6,6 +6,8 @@ Git history. Until a release tag is created, current work stays under
 
 ## Unreleased
 
+- Keep the verified created GitHub Release as the authoritative object when the GitHub Releases list endpoint briefly omits it immediately after creation, so lifecycle promotion completes without a transient failure or retry.
+
 ## 0.11.3
 
 - Patch release superseding the unpublished `v0.11.1` and `v0.11.2` tags: both immutable tags remain without published images or GitHub Releases. `v0.11.1` tag CI failed in combined OCI metadata validation; `v0.11.2` tag CI failed because Trivy ignored `--platform` for multi-platform OCI layout directories. `v0.11.3` fixes both validation paths and is the first published release containing the changes below.
